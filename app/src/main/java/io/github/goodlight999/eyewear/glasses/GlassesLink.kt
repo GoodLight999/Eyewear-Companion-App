@@ -154,8 +154,15 @@ class GlassesLink(context: Context) {
                         delay(CONNECT_TIMEOUT_MS)
                         if (isActive) runCatching { s.close() }
                     }
-                    try { s.connect() } finally { watchdog.cancel() }
-                    s
+                    try {
+                        s.connect()
+                        s
+                    } catch (e: Exception) {
+                        runCatching { s.close() }
+                        throw e
+                    } finally {
+                        watchdog.cancel()
+                    }
                 }
             }
             r.onSuccess { log("つながりました（$name）"); return it to name }

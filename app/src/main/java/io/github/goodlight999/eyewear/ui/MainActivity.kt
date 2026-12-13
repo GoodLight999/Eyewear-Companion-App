@@ -139,12 +139,12 @@ private fun MainScreen(settings: Settings, models: ModelManager, askPermissions:
                     )
                 }) { Text(if (mode == Mode.TRANSLATING) "翻訳を止める" else "翻訳を始める") }
                 OutlinedButton(onClick = { CompanionService.send(context, CompanionService.ACTION_AGENT) }) {
-                    Text("エージェントに話す")
+                    Text(if (mode == Mode.AGENT_LISTENING || mode == Mode.AGENT_WAITING) "依頼の処理を止める" else "エージェントに話す")
                 }
             }
         }
 
-        item { TypedCommand(context) }
+        item { TypedCommand(context, mode) }
 
         item { Section("翻訳") }
         item {
@@ -169,6 +169,10 @@ private fun MainScreen(settings: Settings, models: ModelManager, askPermissions:
                 settings.defaultTarget = it
             }
             for (t in AgentTarget.entries) {
+                if (t == AgentTarget.MUSE) {
+                    Text("Muse は Messenger で宛先を確認して送信してください。")
+                    continue
+                }
                 Choice("${t.label}への届け方", AgentRoute.entries.map { it.label to it }, settings.route(t)) {
                     settings.setRoute(t, it)
                 }
@@ -249,7 +253,7 @@ private fun MainScreen(settings: Settings, models: ModelManager, askPermissions:
 }
 
 @Composable
-private fun TypedCommand(context: Context) {
+private fun TypedCommand(context: Context, mode: Mode) {
     var text by remember { mutableStateOf("") }
     Row(verticalAlignment = Alignment.CenterVertically) {
         OutlinedTextField(
@@ -258,7 +262,7 @@ private fun TypedCommand(context: Context) {
             label = { Text("文字で頼む（例: クロード、明日の予定を整理して）") },
         )
         Spacer(Modifier.width(8.dp))
-        TextButton(onClick = {
+        TextButton(enabled = mode == Mode.IDLE || mode == Mode.TRANSLATING, onClick = {
             if (text.isNotBlank()) {
                 CompanionService.send(context, CompanionService.ACTION_SEND_TEXT, text); text = ""
             }

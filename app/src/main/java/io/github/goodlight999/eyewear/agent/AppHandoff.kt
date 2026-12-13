@@ -28,8 +28,8 @@ object AppHandoff {
         }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 
-    /** 直接開けたら true、通知に置いたら false。 */
-    fun handoff(context: Context, target: AgentTarget, text: String): Boolean {
+    enum class Result { OPENED, NOTIFIED, MISSING, BLOCKED }
+    fun handoff(context: Context, target: AgentTarget, text: String): Result {
         // 念のためクリップボードにも置く（貼り付けで使える）
         runCatching {
             context.getSystemService(ClipboardManager::class.java)
@@ -39,11 +39,15 @@ object AppHandoff {
         val canLaunch = intent.resolveActivity(context.packageManager) != null
         val fallback = context.packageManager.getLaunchIntentForPackage(AgentApps.of(target).packageName)
             ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        val toLaunch = if (canLaunch) intent else fallback ?: return false
+        val toLaunch = if (canLaunch) intent else fallback ?: return Result.MISSING
 
-        if (AndroidSettings.canDrawOverlays(context)) {
-            if (runCatching { context.startActivity(toLaunch) }.isSuccess) return true
+        if (!context.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked && AndroidSettings.canDrawOverlays(context)) {
+            if (runCatching { context.startActivity(toLaunch) }.isSuccess) return Result.OPENED
         }
+        val nm = context.getSystemService(NotificationManager::class.java)
+        if (!nm.areNotificationsEnabled() ||
+            nm.getNotificationChannel(EyewearApp.CH_HANDOFF)?.importance == NotificationManager.IMPORTANCE_NONE
+        ) return Result.BLOCKED
         val pi = PendingIntent.getActivity(
             context, target.ordinal, toLaunch,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
@@ -51,13 +55,14 @@ object AppHandoff {
         val n = NotificationCompat.Builder(context, EyewearApp.CH_HANDOFF)
             .setSmallIcon(R.drawable.ic_launcher)
             .setContentTitle("${target.label}に送る文章ができました")
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(pi)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .build()
-        context.getSystemService(NotificationManager::class.java).notify(2000 + target.ordinal, n)
-        return false
+        nm.notify(2000 + target.ordinal, n)
+        return Result.NOTIFIED
     }
 }

@@ -54,7 +54,8 @@ object GlassesController {
         val settings = Settings(context)
         scope.launch {
             lock.withLock {
-                _state.update { it.copy(busy = true, lastResult = "$title…") }
+                // 前回の値で今回の書き込みを「反映済み」と判定しない。
+                _state.update { GlassesState(busy = true, lastResult = "$title…", raw = it.raw) }
                 val link = GlassesLink(context)
                 val r = link.session(settings.glassesAddress, settings.sppChannel, settings.glassesReplyMs.toLong(), ::log) {
                     _state.update { it.copy(channelUsed = channelUsed) }

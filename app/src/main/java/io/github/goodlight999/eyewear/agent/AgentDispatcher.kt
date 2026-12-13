@@ -38,12 +38,14 @@ class AgentDispatcher(private val context: Context, private val settings: Settin
             AgentRoute.AUTOMATE -> viaAutomation(target, text)
             AgentRoute.CLI -> viaCli(target, text, newConversation)
             AgentRoute.HANDOFF, AgentRoute.AUTO -> {
-                val opened = AppHandoff.handoff(context, target, text)
-                AgentOutcome(
-                    if (opened) "${target.label}を開いて文章を渡しました。送信を押してください"
-                    else "${target.label}への文章を通知に置きました。開いて送信を押してください",
-                    AgentRoute.HANDOFF,
-                )
+                val message = when (AppHandoff.handoff(context, target, text)) {
+                    AppHandoff.Result.OPENED -> "宛先と文章を確認して送信してください"
+                    AppHandoff.Result.NOTIFIED -> "通知を開き、宛先と文章を確認して送信してください"
+                    AppHandoff.Result.MISSING -> "送信先のアプリが見つかりません。文章を記録に残しました"
+                    AppHandoff.Result.BLOCKED -> "通知が無効です。文章を記録に残しました"
+                }
+                AppState.add("受け渡し", message)
+                AgentOutcome(message, AgentRoute.HANDOFF)
             }
         }
     }
@@ -78,10 +80,7 @@ class AgentDispatcher(private val context: Context, private val settings: Settin
 
     private suspend fun viaCli(target: AgentTarget, text: String, newConversation: Boolean): AgentOutcome {
         val cli = AgentApps.of(target).cliName
-            ?: run {
-                AppHandoff.handoff(context, target, text)
-                return AgentOutcome("${target.label}は CLI がないので、アプリに渡しました", AgentRoute.HANDOFF)
-            }
+            ?: return AgentOutcome("この宛先に対応する CLI がありません", AgentRoute.CLI)
         if (!TermuxBridge.installed(context)) return AgentOutcome("Termux が入っていません", AgentRoute.CLI)
         if (!TermuxBridge.permitted(context)) return AgentOutcome("Termux を動かす権限がまだありません", AgentRoute.CLI)
         AppState.setStatus("${target.label}（CLI）の返事を待っています")

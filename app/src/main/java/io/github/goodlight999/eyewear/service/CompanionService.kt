@@ -295,6 +295,11 @@ class CompanionService : LifecycleService() {
             speaker.beepDone()
             return
         }
+        if (text == null && !settings.showWhenLocked &&
+            getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked) {
+            AppState.add("エージェント", "ロック解除後に呼び出してください")
+            return
+        }
         pauseTranslation()
         acquireWakeLock()
         speaker.stop()
@@ -490,7 +495,7 @@ class CompanionService : LifecycleService() {
                     return true
                 }
                 if (!settings.mediaButtonForAgent) return false
-                if (ev.action != KeyEvent.ACTION_DOWN) return true
+                if (ev.action != KeyEvent.ACTION_DOWN || ev.repeatCount > 0) return true
                 when (ev.keyCode) {
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK,
                     KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE -> { startAgent(); return true }
