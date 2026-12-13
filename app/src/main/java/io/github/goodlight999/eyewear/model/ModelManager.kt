@@ -12,6 +12,8 @@ import io.github.goodlight999.eyewear.core.localFileReady
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /**
@@ -81,11 +83,19 @@ class ModelManager(private val context: Context) {
             val notes = ArrayList<String>()
             val rows = downloads(spec)
             for (mf in spec.files) {
+                currentCoroutineContext().ensureActive()
                 val target = file(spec, mf.name)
                 val row = rows[target.absolutePath]
                 if (row?.active == true || ready(target, row)) continue
                 if (target.isFile && target.length() > 0) {
+                    val length = target.length()
+                    val modified = target.lastModified()
                     val remote = remoteLength(mf.url)
+                    currentCoroutineContext().ensureActive()
+                    if (target.length() != length || target.lastModified() != modified) {
+                        notes += "${mf.name}: 確認中にファイルが変わりました。再度確認してください"
+                        continue
+                    }
                     if (handPlacedMatches(target.length(), remote)) {
                         File(target.path + ".size").writeText(target.length().toString())
                         notes += "${mf.name}: 端末にあるファイルの大きさが配布元と一致したので、そのまま使います"
@@ -127,6 +137,7 @@ class ModelManager(private val context: Context) {
             }
             try {
                 val code = c.responseCode
+                if (code != 200 && code !in listOf(301, 302, 303, 307, 308)) return null
                 c.getHeaderField("X-Linked-Size")?.toLongOrNull()?.takeIf { it > 0 }?.let { return it }
                 when (code) {
                     in 300..399 -> u = URL(u, c.getHeaderField("Location") ?: return null)

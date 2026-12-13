@@ -5,19 +5,33 @@ import kotlin.test.*
 class ReviewFixesTest {
     @Test fun picksNamedGlassesFirst() {
         val list = listOf<Pair<String?, String>>("HUAWEI Eyewear" to "AA:00", "Buds" to "BB:00")
-        assertEquals("AA:00", DevicePick.pick(list, setOf("BB:00")))
+        assertEquals("AA:00", DevicePick.automatic(list))
     }
 
     @Test fun twoNamedGlassesAreAmbiguous() {
         val list = listOf<Pair<String?, String>>("HUAWEI Eyewear" to "AA:00", "Eyewear 2" to "CC:00")
-        assertNull(DevicePick.pick(list, setOf("AA:00", "CC:00")))
+        assertNull(DevicePick.automatic(list))
     }
 
     @Test fun renamedGlassesFoundWhenOnlyOneConnected() {
         val list = listOf<Pair<String?, String>>("わたしのメガネ" to "AA:00", "Speaker" to "BB:00", null to "CC:00")
-        assertEquals("AA:00", DevicePick.pick(list, setOf("aa:00")))
-        assertNull(DevicePick.pick(list, setOf("AA:00", "BB:00")))
-        assertNull(DevicePick.pick(list, emptySet()))
+        assertEquals("AA:00", DevicePick.suggestion(list, setOf("aa:00")))
+        assertNull(DevicePick.suggestion(list, setOf("AA:00", "BB:00")))
+        assertNull(DevicePick.suggestion(list, emptySet()))
+    }
+
+    @Test fun loneHeadsetIsOnlyASuggestion() {
+        val buds = listOf("EarFun Free Pro 3" to "BB:00")
+        assertNull(DevicePick.automatic(buds))
+        assertEquals("BB:00", DevicePick.suggestion(buds, setOf("BB:00")))
+        val paired = buds + ("HUAWEI Eyewear" to "AA:00")
+        assertNull(DevicePick.suggestion(paired, setOf("BB:00")))
+        assertNull(DevicePick.automatic(listOf(null to "CC:00")))
+    }
+
+    @Test fun unknownPayloadDoesNotRevealDeviceName() {
+        val frame = MbbPacket(43, 77, listOf(MbbTlv(9, "MyPhone".encodeToByteArray())))
+        assertTrue("9:<7バイト伏せ>" in MbbRedact.describe(frame))
     }
 
     @Test fun redactsAddressesAndNames() {

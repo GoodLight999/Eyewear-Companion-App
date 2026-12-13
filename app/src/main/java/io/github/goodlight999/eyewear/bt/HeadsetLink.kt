@@ -54,15 +54,14 @@ class HeadsetLink(context: Context) {
 
     /**
      * つながっているメガネ。address が空なら、名前に Eyewear を含む機器が1台のときだけ選ぶ。
-     * そういう機器がなく、通話用につながっている機器が1台だけならそれを選ぶ（名前を変えたメガネのため）。
      */
     @SuppressLint("MissingPermission")
     suspend fun glasses(address: String): BluetoothDevice? {
         val h = headset() ?: return null
         val devices = runCatching { h.connectedDevices }.getOrDefault(emptyList())
         if (address.isNotBlank()) return devices.firstOrNull { it.address.equals(address, ignoreCase = true) }
-        val picked = DevicePick.pick(devices.map { runCatching { it.name }.getOrNull() to it.address },
-            devices.map { it.address }.toSet()) ?: return null
+        val picked = DevicePick.automatic(devices.map { runCatching { it.name }.getOrNull() to it.address })
+            ?: return null
         return devices.firstOrNull { it.address == picked }
     }
 
