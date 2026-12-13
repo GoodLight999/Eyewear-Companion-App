@@ -79,16 +79,21 @@ class HeadsetLink(context: Context) {
     suspend fun startVoiceRecognition(device: BluetoothDevice, waitMs: Long): Long? {
         val h = headset() ?: return null
         val t0 = SystemClock.elapsedRealtime()
-        if (!audioConnected(device)) {
-            val ok = runCatching { h.startVoiceRecognition(device) }.getOrDefault(false)
-            if (!ok) return null
+        if (audioConnected(device)) return null
+        if (!runCatching { h.startVoiceRecognition(device) }.getOrDefault(false)) return null
+        var opened = false
+        try {
+            while (SystemClock.elapsedRealtime() - t0 < waitMs) {
+                if (audioConnected(device)) {
+                    opened = true
+                    return SystemClock.elapsedRealtime() - t0
+                }
+                delay(50)
+            }
+            return null
+        } finally {
+            if (!opened) stopVoiceRecognition(device)
         }
-        while (SystemClock.elapsedRealtime() - t0 < waitMs) {
-            if (audioConnected(device)) return SystemClock.elapsedRealtime() - t0
-            delay(50)
-        }
-        stopVoiceRecognition(device)
-        return null
     }
 
     @SuppressLint("MissingPermission")
@@ -103,7 +108,7 @@ class HeadsetLink(context: Context) {
     suspend fun acknowledge(address: String): Boolean {
         val dev = glasses(address) ?: return false
         val ok = startVoiceRecognition(dev, waitMs = 1500) != null
-        stopVoiceRecognition(dev)
+        if (ok) stopVoiceRecognition(dev)
         return ok
     }
 

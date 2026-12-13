@@ -28,7 +28,7 @@ object AppState {
     fun setStatus(s: String) { _status.value = s }
 
     fun add(kind: String, text: String) {
-        val line = LogLine(fmt.format(Date()), kind, text)
+        val line = LogLine(synchronized(fmt) { fmt.format(Date()) }, kind, text)
         _log.update { (it + line).takeLast(300) }
     }
 

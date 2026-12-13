@@ -291,7 +291,7 @@ internal fun ModelRow(models: ModelManager, spec: ModelSpec, tick: Int) {
             when {
                 progress != null -> Text("${(progress * 100).toInt()}%")
                 ready -> TextButton(onClick = { models.delete(spec) }) { Text("消す") }
-                else -> TextButton(onClick = { models.download(spec, wifiOnly = true) }) { Text("取得") }
+                else -> TextButton(onClick = { runCatching { models.download(spec, wifiOnly = true) }.onFailure { AppState.add("取得失敗", it.message.orEmpty()) } }) { Text("取得") }
             }
         }
         if (progress != null) LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())

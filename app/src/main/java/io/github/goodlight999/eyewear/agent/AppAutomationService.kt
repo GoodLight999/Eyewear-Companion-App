@@ -16,7 +16,7 @@ import kotlinx.coroutines.sync.withLock
 
 sealed class AutomationResult {
     data class Reply(val text: String, val complete: Boolean) : AutomationResult()
-    data class Failed(val reason: String) : AutomationResult()
+    data class Failed(val reason: String, val attempted: Boolean = false) : AutomationResult()
 }
 
 /**
@@ -58,6 +58,7 @@ class AppAutomationService : AccessibilityService() {
         goHome: Boolean,
         onProgress: (String) -> Unit = {},
     ): AutomationResult = lock.withLock {
+        if (target == AgentTarget.MUSE) return AutomationResult.Failed("Messenger の送信相手を確認できないため、手動で送信してください")
         if (!canOperate()) return AutomationResult.Failed("画面がロックされています")
         val app = AgentApps.of(target)
         val launch = packageManager.getLaunchIntentForPackage(app.packageName)
@@ -73,6 +74,9 @@ class AppAutomationService : AccessibilityService() {
             // 送る前の画面の文字を覚えておき、あとで増えた分を返事とみなす
             val before = collectTexts(root(app))
 
+            if (!input.isShowingHintText && !input.text.isNullOrBlank()) {
+                return AutomationResult.Failed("入力済みの文章があるため中止しました", attempted = true)
+            }
             input.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
             input.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             val args = Bundle().apply {
@@ -85,23 +89,24 @@ class AppAutomationService : AccessibilityService() {
 
             val sent = waitFor(3000) {
                 val r = root(app) ?: return@waitFor null
-                val field = findInput(r)
+                val field = findInput(r) ?: return@waitFor null
+                if (field.text?.toString() != text) return@waitFor null
                 val send = findSend(r, field)
-                if (send != null && send.performAction(AccessibilityNodeInfo.ACTION_CLICK)) true else null
+                send?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             } ?: run {
                 // 送信ボタンが見つからなければキーボードの送信で試す
                 val field = root(app)?.let { findInput(it) }
-                field?.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                field?.takeIf { it.text?.toString() == text }?.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
                     ?.takeIf { it }
             }
-            if (sent != true) return AutomationResult.Failed("${target.label}の送信ボタンが見つかりませんでした")
+            if (sent != true) return AutomationResult.Failed("${target.label}の送信を確認できませんでした", attempted = true)
             onProgress("${target.label}の返事を待っています")
 
             return waitReply(app, before, text, timeoutMs)
         } finally {
             if (goHome) {
                 delay(300)
-                performGlobalAction(GLOBAL_ACTION_HOME)
+                if (root(app) != null) performGlobalAction(GLOBAL_ACTION_HOME)
             }
         }
     }
@@ -129,7 +134,7 @@ class AppAutomationService : AccessibilityService() {
             if (!sawActivity && System.currentTimeMillis() - start > 20_000) break
         }
         return if (last.isNotEmpty()) AutomationResult.Reply(last, complete = false)
-        else AutomationResult.Failed("返事を読み取れませんでした")
+        else AutomationResult.Failed("送信操作後に返事を読み取れませんでした", attempted = true)
     }
 
     /**
@@ -158,10 +163,8 @@ class AppAutomationService : AccessibilityService() {
     }
 
     private fun root(app: AgentApp): AccessibilityNodeInfo? {
-        rootInActiveWindow?.let { if (it.packageName == app.packageName) return it }
-        return windows.firstNotNullOfOrNull { w ->
-            w.root?.takeIf { it.packageName == app.packageName }
-        }
+        if (!canOperate()) return null
+        return rootInActiveWindow?.takeIf { it.packageName == app.packageName }
     }
 
     private suspend fun <T> waitFor(ms: Long, block: () -> T?): T? {
@@ -185,7 +188,7 @@ class AppAutomationService : AccessibilityService() {
         var bestTop = -1
         val rect = Rect()
         walk(root) { n ->
-            if (n.isEditable && n.isVisibleToUser && n.isEnabled) {
+            if (!n.isPassword && n.isEditable && n.isVisibleToUser && n.isEnabled) {
                 n.getBoundsInScreen(rect)
                 if (rect.top > bestTop) { bestTop = rect.top; best = n }
             }
@@ -243,7 +246,7 @@ class AppAutomationService : AccessibilityService() {
     private fun collectTexts(root: AccessibilityNodeInfo?): List<String> {
         val out = mutableListOf<String>()
         walk(root) { n ->
-            if (n.isEditable) return@walk
+            if (n.isEditable || !n.isVisibleToUser || n.isPassword) return@walk
             val cls = n.className?.toString().orEmpty()
             if (cls.endsWith("Button")) return@walk
             val t = n.text?.toString()?.trim().orEmpty()

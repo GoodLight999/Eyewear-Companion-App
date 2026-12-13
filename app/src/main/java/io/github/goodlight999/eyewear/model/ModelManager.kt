@@ -4,6 +4,7 @@ import android.app.DownloadManager
 import android.content.Context
 import android.net.Uri
 import java.io.File
+import io.github.goodlight999.eyewear.core.DownloadState
 
 /**
  * モデルの置き場所と取得。
@@ -17,65 +18,76 @@ class ModelManager(private val context: Context) {
 
     fun file(spec: ModelSpec, name: String): File = File(dir(spec), name)
 
-    fun isReady(spec: ModelSpec): Boolean = spec.files.all {
-        val f = file(spec, it.name)
-        f.exists() && f.length() > 0
+    private fun downloads(spec: ModelSpec): Map<String, DownloadState> {
+        val paths = spec.files.map { file(spec, it.name).absolutePath }.toSet()
+        val rows = mutableMapOf<String, DownloadState>()
+        val cursor = dm.query(DownloadManager.Query()) ?: error("取得状況を確認できません")
+        cursor.use { c ->
+            val uri = c.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI)
+            val id = c.getColumnIndexOrThrow(DownloadManager.COLUMN_ID)
+            val status = c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)
+            val bytes = c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
+            val total = c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
+            while (c.moveToNext()) {
+                val path = c.getString(uri)?.let { Uri.parse(it).path } ?: continue
+                if (path !in paths) continue
+                val key = c.getLong(id)
+                if (key <= (rows[path]?.id ?: -1L)) continue
+                val st = c.getInt(status)
+                rows[path] = DownloadState(
+                    key, st == DownloadManager.STATUS_PENDING || st == DownloadManager.STATUS_RUNNING ||
+                        st == DownloadManager.STATUS_PAUSED,
+                    st == DownloadManager.STATUS_SUCCESSFUL, c.getLong(bytes), c.getLong(total),
+                )
+            }
+        }
+        return rows
     }
 
-    /** 足りないファイルだけ取りに行く。 */
+    private fun ready(target: File, row: DownloadState?): Boolean {
+        if (!target.isFile) return false
+        val length = target.length()
+        // 完了確認後はシステムのダウンロード履歴が消えても使えるようにする。
+        val marker = File(target.path + ".size")
+        if (row == null) return length > 0 && marker.isFile && marker.readText().toLongOrNull() == length
+        if (!row.complete(length)) return false
+        if (!marker.isFile || marker.readText() != length.toString()) marker.writeText(length.toString())
+        return true
+    }
+
+    fun isReady(spec: ModelSpec): Boolean = runCatching {
+        val rows = downloads(spec)
+        spec.files.all {
+            val target = file(spec, it.name)
+            ready(target, rows[target.absolutePath])
+        }
+    }.getOrDefault(false)
+
     fun download(spec: ModelSpec, wifiOnly: Boolean) {
+        val rows = downloads(spec)
         for (mf in spec.files) {
             val target = file(spec, mf.name)
-            if (target.exists() && target.length() > 0) continue
-            if (isQueued(target)) continue
+            val row = rows[target.absolutePath]
+            if (row?.active == true || ready(target, row)) continue
+            File(target.path + ".size").delete()
+            if (target.exists() && !target.delete()) error("取得途中のファイルを削除できません")
             val req = DownloadManager.Request(Uri.parse(mf.url))
                 .setTitle("${spec.label}: ${mf.name}")
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
                 .setDestinationUri(Uri.fromFile(target))
                 .setAllowedOverMetered(!wifiOnly)
                 .setAllowedOverRoaming(false)
+            if (wifiOnly) req.setAllowedNetworkTypes(DownloadManager.Request.NETWORK_WIFI)
             dm.enqueue(req)
         }
     }
 
-    private fun isQueued(target: File): Boolean {
-        val q = DownloadManager.Query().setFilterByStatus(
-            DownloadManager.STATUS_PENDING or DownloadManager.STATUS_RUNNING or DownloadManager.STATUS_PAUSED
-        )
-        dm.query(q)?.use { c ->
-            val col = c.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)
-            while (c.moveToNext()) {
-                val uri = if (col >= 0) c.getString(col) else null
-                if (uri != null && Uri.parse(uri).path == target.absolutePath) return true
-            }
-        }
-        return false
-    }
-
-    /** 取得中の進み具合（0〜1）。取得していなければ null。 */
     fun progress(spec: ModelSpec): Float? {
-        var total = 0L
-        var done = 0L
-        var active = false
-        val q = DownloadManager.Query()
-        dm.query(q)?.use { c ->
-            val uriCol = c.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)
-            val totCol = c.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
-            val soFarCol = c.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
-            val stCol = c.getColumnIndex(DownloadManager.COLUMN_STATUS)
-            val dirPath = dir(spec).absolutePath
-            while (c.moveToNext()) {
-                val uri = if (uriCol >= 0) c.getString(uriCol) else null
-                val path = uri?.let { Uri.parse(it).path } ?: continue
-                if (!path.startsWith(dirPath)) continue
-                val st = c.getInt(stCol)
-                if (st == DownloadManager.STATUS_RUNNING || st == DownloadManager.STATUS_PENDING || st == DownloadManager.STATUS_PAUSED) active = true
-                total += c.getLong(totCol).coerceAtLeast(0)
-                done += c.getLong(soFarCol).coerceAtLeast(0)
-            }
-        }
-        if (!active) return null
-        return if (total > 0) done.toFloat() / total else 0f
+        val rows = runCatching { downloads(spec) }.getOrNull()?.values ?: return null
+        if (rows.none { it.active }) return null
+        val total = rows.sumOf { it.total.coerceAtLeast(0L) }
+        val done = rows.sumOf { it.bytes.coerceAtLeast(0L) }
+        return if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else 0f
     }
 
     fun delete(spec: ModelSpec) {

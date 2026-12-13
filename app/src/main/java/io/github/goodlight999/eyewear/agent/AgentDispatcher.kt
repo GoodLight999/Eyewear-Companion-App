@@ -18,6 +18,7 @@ data class AgentOutcome(val spoken: String?, val route: AgentRoute)
 class AgentDispatcher(private val context: Context, private val settings: Settings) {
 
     fun resolveRoute(target: AgentTarget): AgentRoute {
+        if (target == AgentTarget.MUSE) return AgentRoute.HANDOFF
         val chosen = settings.route(target)
         if (chosen != AgentRoute.AUTO) return chosen
         val auto = AppAutomationService.instance
@@ -65,11 +66,11 @@ class AgentDispatcher(private val context: Context, private val settings: Settin
                 AppState.add("失敗", "${target.label}: ${r.reason}")
                 // 画面ロックで操作できなかったときは CLI に回す
                 val cli = AgentApps.of(target).cliName
-                if (cli != null && TermuxBridge.installed(context) && TermuxBridge.permitted(context)) {
+                if (!r.attempted && settings.route(target) == AgentRoute.AUTO && cli != null && TermuxBridge.installed(context) && TermuxBridge.permitted(context)) {
                     AppState.add("切替", "${target.label}を Termux の CLI で送ります")
                     viaCli(target, text, false)
                 } else {
-                    AgentOutcome("${target.label}に送れませんでした。${r.reason}", AgentRoute.AUTOMATE)
+                    AgentOutcome(r.reason, AgentRoute.AUTOMATE)
                 }
             }
         }

@@ -8,7 +8,7 @@ import java.io.File
  * 直前の訳を数件プロンプトに含めて、用語や口調をそろえる。
  */
 class PlamoTranslator(model: File, threads: Int, private val nCtx: Int = 2048) {
-    private val handle: Long = LlamaNative.nativeLoad(model.absolutePath, threads, nCtx)
+    private var handle: Long = LlamaNative.nativeLoad(model.absolutePath, threads, nCtx)
     private val history = ArrayDeque<PlamoPrompt.Turn>()
 
     init {
@@ -47,7 +47,10 @@ class PlamoTranslator(model: File, threads: Int, private val nCtx: Int = 2048) {
 
     fun clearHistory() = history.clear()
 
-    fun cancel() = LlamaNative.nativeCancel(handle)
+    @Synchronized fun cancel() = LlamaNative.nativeCancel(handle)
 
-    fun release() = LlamaNative.nativeFree(handle)
+    @Synchronized fun release() {
+        LlamaNative.nativeFree(handle)
+        handle = 0L
+    }
 }
