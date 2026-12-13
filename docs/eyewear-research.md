@@ -62,8 +62,8 @@ Huawei が「ダブルタップは5秒以上空けて」と案内しているの
 ### 初代の型（推定）
 
 - HuaweiPods（[Nshpiter/HuaweiPods](https://github.com/Nshpiter/HuaweiPods)）は、型番の識別 `000139` を「HUAWEI Eyewear（Evian）」として扱い、README で「初代 HUAWEI Eyewear: 左右の電池」に対応と書いています。
-- PairFree（[Omega-Destroyer/PairFree](https://github.com/Omega-Destroyer/PairFree)）は、HUAWEI Audio Connect の製品ファイルから「HUAWEI Eyewear (2022)」を アプリ内 ID ZCA0 として読み、ダブルタップ（左右）・通話中のダブルタップ・スワイプ（左右）・長押しで着信拒否・装着検出・複数台接続などを持つとしています。
-- 同じ ID なので、初代は Audio Connect 側の型だと考えられます。既定の型をこれにし、返事がおかしければ Gentle Monster 型（AI Life の古い型）に切り替えられるようにしました。
+- PairFree（[Omega-Destroyer/PairFree](https://github.com/Omega-Destroyer/PairFree)）は、HUAWEI Audio Connect の製品ファイルから「HUAWEI Eyewear (2022)」をアプリ内 ID ZCA0 として読み、ダブルタップ（左右）・通話中のダブルタップ・スワイプ（左右）・長押しで着信拒否・装着検出・複数台接続などを持つとしています。
+- 日本版の仕様と左右のジェスチャーが一致するため、2022 年版の通信方式を既定にしました。Gentle Monster 方式は旧製品の確認用です。
 
 ### 使う命令
 

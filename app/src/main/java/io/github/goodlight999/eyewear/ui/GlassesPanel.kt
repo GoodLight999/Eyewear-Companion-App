@@ -102,7 +102,8 @@ internal fun GlassesPanel(settings: Settings) {
         }
     }
     val fresh = st.address == target?.second && st.readAt > 0L
-    val canWrite = fresh && !st.busy && !st.lastResult.contains("失敗") && (isEvian(st.modelId) || (address.isNotBlank() && st.modelId == null))
+    val canWrite = fresh && !st.busy && !st.failed &&
+        (isEvian(st.modelId) || (address.isNotBlank() && st.modelId == null && st.version != null))
     LaunchedEffect(target) { change = null }
     LaunchedEffect(connected, target, revision) {
         if (connected && !st.busy && (!fresh || System.currentTimeMillis() - st.readAt > 120_000L)) {
@@ -139,7 +140,7 @@ internal fun GlassesPanel(settings: Settings) {
         if (st.busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         if (fresh && b != null) Text("最終取得  " + DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(st.readAt)),
             color = muted, fontSize = 12.sp)
-        if (st.lastResult.isNotBlank() && (expanded || st.busy || st.lastResult.contains("失敗") ||
+        if (st.lastResult.isNotBlank() && (expanded || st.busy || st.failed ||
             !fresh || b == null)) Text(st.lastResult, fontSize = 13.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "管理を閉じる" else "メガネを管理") }
@@ -157,13 +158,14 @@ internal fun GlassesPanel(settings: Settings) {
                 }
             }
         }
-        if (!fresh && !st.busy && target != null) {
+        if ((!fresh || st.failed || b == null) && !st.busy && target != null) {
             Text("「更新」で電池と設定を取得します。接続できない場合は Audio Connect や AI Life を閉じてからお試しください。",
                 color = muted, fontSize = 13.sp)
         }
         if (fresh) {
             if (!isEvian(st.modelId)) Text(when {
                 st.modelId != null -> "想定と異なる機器 ID です。読み取りのみ利用できます。"
+                st.version == null -> "機器情報を取得できません。接続後に更新してください。"
                 address.isBlank() -> "機器 ID が不明です。変更するには接続先を明示的に選んでください。"
                 else -> "機器 ID が不明です。選択した機器が初代かご確認ください。"
             }, color = MaterialTheme.colorScheme.error)

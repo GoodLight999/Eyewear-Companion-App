@@ -28,6 +28,7 @@ class AudioCapture(private val context: Context, private val headset: HeadsetLin
     private var record: AudioRecord? = null
     private var commSet = false
     private var vrDevice: BluetoothDevice? = null
+    private var selectedAddress = ""
 
     @Volatile private var running = false
 
@@ -72,7 +73,11 @@ class AudioCapture(private val context: Context, private val headset: HeadsetLin
     ): Boolean {
         methodUsed = "スマホのマイク"
         scoOpenMs = -1
-        if (source == MicSource.GLASSES) openGlassesMic(method, glassesAddress, scoWaitMs)
+        selectedAddress = glassesAddress
+        if (source == MicSource.GLASSES) {
+            if (selectedAddress.isBlank()) selectedAddress = headset?.glasses("")?.address.orEmpty()
+            if (selectedAddress.isNotBlank()) openGlassesMic(method, selectedAddress, scoWaitMs)
+        }
 
         val audioSource = if (usingGlassesMic) MediaRecorder.AudioSource.VOICE_COMMUNICATION
         else MediaRecorder.AudioSource.VOICE_RECOGNITION
@@ -98,7 +103,7 @@ class AudioCapture(private val context: Context, private val headset: HeadsetLin
             // 録音に使う入力機器を明示する（communicationDevice は出力側なので使わない）
             am.getDevices(AudioManager.GET_DEVICES_INPUTS)
                 .firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO &&
-                    (glassesAddress.isBlank() || it.address.equals(glassesAddress, true)) }
+                    it.address.equals(selectedAddress, true) }
                 ?.let { rec.setPreferredDevice(it) }
         }
         rec.startRecording()

@@ -36,6 +36,7 @@ data class GlassesState(
     val swipe: Map<Side, SwipeAction?> = emptyMap(),
     val wear: Boolean? = null,
     val address: String = "",
+    val failed: Boolean = false,
     val readAt: Long = 0L,
     val answer: Boolean? = null,
     val reject: Boolean? = null,
@@ -84,7 +85,7 @@ object GlassesController {
                     block(profile)
                 }
                 val msg = r.getOrElse { "失敗: ${it.message}" }
-                _state.update { it.copy(lastResult = "$title: $msg") }
+                _state.update { it.copy(lastResult = "$title: $msg", failed = r.isFailure) }
                 AppState.add("メガネ", "$title: $msg")
             } finally {
                 _state.update { it.copy(busy = false) }
@@ -98,7 +99,8 @@ object GlassesController {
     private suspend fun GlassesLink.Session.readInto(profile: EyewearProfile): List<String> {
         val got = ArrayList<String>()
         val responses = request(EyewearCommands.batteryRead())
-        val battery = responses.mapNotNull { MbbBattery.of(it) }.lastOrNull()
+        val battery = responses.mapNotNull { MbbBattery.of(it) }
+            .maxByOrNull { listOfNotNull(it.left, it.right).size }
         val version = query(EyewearCommands.versionRead())
         val id = version?.let { EyewearCommands.modelId(it) }
         _state.update {
@@ -140,7 +142,7 @@ object GlassesController {
      * 返事は左右がタグ1と2（PairFree の解析では、Gentle Monster 型は問い合わせだけタグ3で、
      * 値は同じくタグ1と2で読む）。タグ1と2がなくタグ3に2バイトある返事が来たときだけ、それを左右とみなす（推測）。
      */
-    private fun <T> readSides(p: MbbPacket, @Suppress("UNUSED_PARAMETER") profile: EyewearProfile, conv: (Int?) -> T?): Map<Side, T?> {
+    private fun <T> readSides(p: MbbPacket, profile: EyewearProfile, conv: (Int?) -> T?): Map<Side, T?> {
         val l = p.scalar(1)
         val r = p.scalar(2)
         if (profile != EyewearProfile.GENTLE_MONSTER || l != null || r != null) return mapOf(Side.LEFT to conv(l), Side.RIGHT to conv(r))
