@@ -145,6 +145,7 @@ private fun MainScreen(settings: Settings, models: ModelManager, askPermissions:
         }
 
         item { TypedCommand(context, mode) }
+        item(key = "eyewear") { GlassesPanel(settings) }
 
         item { Section("翻訳") }
         item {
@@ -192,8 +193,6 @@ private fun MainScreen(settings: Settings, models: ModelManager, askPermissions:
             TextArea("Termux の受け口スクリプト", settings.termuxScript) { settings.termuxScript = it }
         }
 
-        item { Section("メガネ") }
-        item { GlassesPanel(settings) }
 
         item { Section("モデル（端末に保存）") }
         items(ModelCatalog.ALL, key = { it.id }) { spec -> ModelRow(models, spec, tick) }

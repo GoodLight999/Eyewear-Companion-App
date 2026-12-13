@@ -11,6 +11,10 @@ import io.github.goodlight999.eyewear.core.MbbPacket
 import io.github.goodlight999.eyewear.core.Side
 import io.github.goodlight999.eyewear.core.SwipeAction
 import io.github.goodlight999.eyewear.core.TapAction
+import io.github.goodlight999.eyewear.core.PairedHost
+import io.github.goodlight999.eyewear.core.HostAction
+import io.github.goodlight999.eyewear.core.isEvian
+import io.github.goodlight999.eyewear.core.switchValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -19,7 +23,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 /** 画面に出すメガネの状態。読めなかった項目は null。 */
 data class GlassesState(
@@ -32,6 +35,14 @@ data class GlassesState(
     val doubleTap: Map<Side, TapAction?> = emptyMap(),
     val swipe: Map<Side, SwipeAction?> = emptyMap(),
     val wear: Boolean? = null,
+    val address: String = "",
+    val readAt: Long = 0L,
+    val answer: Boolean? = null,
+    val reject: Boolean? = null,
+    val multi: Boolean? = null,
+    val volume: Boolean? = null,
+    val pairing: Boolean? = null,
+    val hosts: List<PairedHost> = emptyList(),
     val raw: List<String> = emptyList(),
 )
 
@@ -50,44 +61,78 @@ object GlassesController {
 
     fun clearRaw() = _state.update { it.copy(raw = emptyList()) }
 
+    fun select(context: Context, address: String) {
+        if (_state.value.busy) return
+        Settings(context).glassesAddress = address
+        _state.value = GlassesState()
+    }
+
     private fun run(context: Context, title: String, block: suspend GlassesLink.Session.(EyewearProfile) -> String) {
-        val settings = Settings(context)
+        if (!lock.tryLock()) return
+        val app = context.applicationContext
+        val settings = Settings(app)
+        val target = settings.glassesAddress
+        val profile = settings.glassesProfile
+        _state.update { it.copy(busy = true, lastResult = "$title…") }
         scope.launch {
-            lock.withLock {
-                // 前回の値で今回の書き込みを「反映済み」と判定しない。
-                _state.update { GlassesState(busy = true, lastResult = "$title…", raw = it.raw) }
-                val link = GlassesLink(context)
-                val r = link.session(settings.glassesAddress, settings.sppChannel, settings.glassesReplyMs.toLong(), ::log) {
-                    _state.update { it.copy(channelUsed = channelUsed) }
-                    block(settings.glassesProfile)
+            try {
+                val r = GlassesLink(app).session(target, settings.sppChannel, settings.glassesReplyMs.toLong(), ::log) {
+                    _state.update {
+                        if (it.address == address) it.copy(channelUsed = channelUsed)
+                        else GlassesState(busy = true, address = address, channelUsed = channelUsed)
+                    }
+                    block(profile)
                 }
                 val msg = r.getOrElse { "失敗: ${it.message}" }
-                _state.update { it.copy(busy = false, lastResult = "$title: $msg") }
+                _state.update { it.copy(lastResult = "$title: $msg") }
                 AppState.add("メガネ", "$title: $msg")
+            } finally {
+                _state.update { it.copy(busy = false) }
+                lock.unlock()
             }
         }
     }
 
+    private suspend fun GlassesLink.Session.query(packet: MbbPacket) = reply(request(packet), packet.op)
+
     private suspend fun GlassesLink.Session.readInto(profile: EyewearProfile): List<String> {
         val got = ArrayList<String>()
-        reply(request(EyewearCommands.batteryRead()), Mbb.BATTERY)?.let { p ->
-            MbbBattery.of(p)?.let { b -> _state.update { it.copy(battery = b) }; got += "電池" }
+        val responses = request(EyewearCommands.batteryRead())
+        val battery = responses.mapNotNull { MbbBattery.of(it) }.lastOrNull()
+        val version = query(EyewearCommands.versionRead())
+        val id = version?.let { EyewearCommands.modelId(it) }
+        _state.update {
+            GlassesState(busy = true, address = address, channelUsed = channelUsed, raw = it.raw,
+                lastResult = it.lastResult, battery = battery, modelId = id,
+                version = version?.let { p -> EyewearCommands.softwareVersion(p) },
+                readAt = System.currentTimeMillis())
         }
-        reply(request(EyewearCommands.versionRead()), Mbb.VERSION)?.let { p ->
-            _state.update { it.copy(modelId = EyewearCommands.modelId(p), version = EyewearCommands.softwareVersion(p)) }
-            got += "型番"
-        }
-        reply(request(EyewearCommands.doubleTapRead(profile)), Mbb.DOUBLE_TAP_READ)?.let { p ->
-            _state.update { it.copy(doubleTap = readSides(p, profile) { v -> TapAction.of(v) }) }
+        if (battery != null) got += "電池"
+        if (version != null) got += "機器情報"
+        if (battery == null && version == null) return got
+        val tap = query(EyewearCommands.doubleTapRead(profile))
+        if (tap != null) {
+            _state.update { it.copy(doubleTap = readSides(tap, profile) { v -> TapAction.of(v) },
+                answer = tap.switchValue(4, 0, 255)) }
             got += "ダブルタップ"
         }
-        reply(request(EyewearCommands.swipeRead()), Mbb.SWIPE_READ)?.let { p ->
-            _state.update { it.copy(swipe = mapOf(Side.LEFT to SwipeAction.of(p.scalar(1)), Side.RIGHT to SwipeAction.of(p.scalar(2)))) }
+        val wear = query(EyewearCommands.wearRead())?.switchValue()
+        _state.update { it.copy(wear = wear) }
+        if (wear != null) got += "装着検出"
+        if (profile != EyewearProfile.EVIAN) return got
+        val swipe = query(EyewearCommands.swipeRead())
+        if (swipe != null) {
+            _state.update { it.copy(swipe = Side.entries.associateWith { side -> SwipeAction.of(swipe.scalar(side.tag)) }) }
             got += "スワイプ"
         }
-        reply(request(EyewearCommands.wearRead()), Mbb.WEAR_READ)?.let { p ->
-            p.scalar(1)?.let { v -> _state.update { it.copy(wear = v == 1) }; got += "装着検出" }
-        }
+        val reject = query(EyewearCommands.holdRead())?.switchValue(4, 0, 255)
+        val volume = query(EyewearCommands.volumeRead())?.switchValue()
+        val multi = query(EyewearCommands.multiRead())?.switchValue()
+        val pairing = query(EyewearCommands.pairRead())?.switchValue()
+        val hosts = if (multi == true) PairedHost.complete(request(EyewearCommands.peersRead())) else emptyList()
+        _state.update { it.copy(reject = reject, volume = volume, multi = multi, pairing = pairing, hosts = hosts) }
+        if (multi != null) got += "2台同時接続"
+        if (volume != null) got += "通話音量"
         return got
     }
 
@@ -98,7 +143,7 @@ object GlassesController {
     private fun <T> readSides(p: MbbPacket, @Suppress("UNUSED_PARAMETER") profile: EyewearProfile, conv: (Int?) -> T?): Map<Side, T?> {
         val l = p.scalar(1)
         val r = p.scalar(2)
-        if (l != null || r != null) return mapOf(Side.LEFT to conv(l), Side.RIGHT to conv(r))
+        if (profile != EyewearProfile.GENTLE_MONSTER || l != null || r != null) return mapOf(Side.LEFT to conv(l), Side.RIGHT to conv(r))
         val v = p.field(3)
         return mapOf(
             Side.LEFT to conv(v?.getOrNull(0)?.toInt()?.and(0xff)),
@@ -112,12 +157,20 @@ object GlassesController {
     }
 
     /** 書き込んでから読み直し、変わったかで結果を決める。 */
-    private fun write(context: Context, title: String, packet: MbbPacket, check: (GlassesState) -> Boolean?) =
+    private fun write(context: Context, title: String, packet: MbbPacket, matches: (GlassesState) -> Boolean?) =
         run(context, title) { profile ->
+            val old = _state.value
+            check(old.readAt > 0L && matches(old) != null) { "対象の設定を再取得してください" }
+            val version = query(EyewearCommands.versionRead()) ?: error("機器情報を再取得できません")
+            val id = EyewearCommands.modelId(version)
+            require(id == old.modelId && (isEvian(id) || (id == null && Settings(context).glassesAddress == address))) {
+                "対象のメガネを確認できません。接続先を選び直してください"
+            }
             val replies = request(packet)
             val acked = replies.any { it.service == packet.service && it.command == packet.command }
+            _state.update { GlassesState(busy = true, address = address, channelUsed = channelUsed, raw = it.raw) }
             readInto(profile)
-            when (check(_state.value)) {
+            when (matches(_state.value)) {
                 true -> "反映されました"
                 false -> if (acked) "メガネは受け取りましたが、読み直すと変わっていません" else "反映されませんでした"
                 null -> if (acked) "メガネは受け取りました（読み直しでは確かめられません）" else "返事がありませんでした"
@@ -140,8 +193,43 @@ object GlassesController {
         }
 
     fun setCallDoubleTap(context: Context, answer: Boolean) =
-        write(context, "通話中のダブルタップを${if (answer) "応答" else "なし"}に", EyewearCommands.callDoubleTapWrite(answer)) { null }
+        write(context, "通話中のダブルタップを${if (answer) "応答" else "なし"}に", EyewearCommands.callDoubleTapWrite(answer)) { it.answer?.equals(answer) }
 
     fun setHoldReject(context: Context, on: Boolean) =
-        write(context, "長押しで着信拒否を${if (on) "オン" else "オフ"}に", EyewearCommands.holdRejectWrite(on)) { null }
+        write(context, "長押しで着信拒否を${if (on) "オン" else "オフ"}に", EyewearCommands.holdRejectWrite(on)) { it.reject?.equals(on) }
+
+    fun setMulti(context: Context, on: Boolean) =
+        write(context, "2台同時接続", EyewearCommands.multiWrite(on)) { it.multi?.equals(on) }
+
+    fun setVolume(context: Context, on: Boolean) =
+        write(context, "騒音時の通話音量", EyewearCommands.volumeWrite(on)) { it.volume?.equals(on) }
+
+    fun changeHost(context: Context, selected: PairedHost, action: HostAction) =
+        run(context, action.label) {
+            val old = _state.value
+            require(old.multi == true && old.hosts.any { it.sameDevice(selected) }) { "接続先を更新してください" }
+            val version = query(EyewearCommands.versionRead())
+            require(version != null && isEvian(EyewearCommands.modelId(version))) { "対象を確認できません" }
+            val current = PairedHost.complete(request(EyewearCommands.peersRead()))
+            val host = current.singleOrNull { it.sameDevice(selected) } ?: error("機器の一覧が変わりました")
+            _state.update { it.copy(hosts = emptyList()) }
+            request(host.command(action))
+            val after = PairedHost.complete(request(EyewearCommands.peersRead()))
+            _state.update { it.copy(hosts = after) }
+            if (after.singleOrNull { it.sameDevice(host) }?.applied(action) == true) "反映されました"
+            else "反映を確認できません。接続後に更新してください"
+        }
+
+    fun pair(context: Context) = run(context, "ペアリング") {
+        val old = _state.value
+        require(old.pairing == false && isEvian(old.modelId)) { "機器情報を更新してください" }
+        val version = query(EyewearCommands.versionRead())
+        require(version != null && isEvian(EyewearCommands.modelId(version))) { "対象を確認できません" }
+        require(query(EyewearCommands.pairRead())?.switchValue() == false) { "現在の状態を確認できません" }
+        request(EyewearCommands.pairNew())
+        val active = query(EyewearCommands.pairRead())?.switchValue()
+        _state.update { it.copy(pairing = active) }
+        if (active == true) "新しい端末の Bluetooth 設定で HUAWEI Eyewear を選択してください"
+        else "開始を確認できません。新しい端末の Bluetooth 設定をご確認ください"
+    }
 }
