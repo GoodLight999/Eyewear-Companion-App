@@ -47,12 +47,12 @@ object TermuxBridge {
     suspend fun runCommand(context: Context, path: String, args: Array<String>, timeoutMs: Long): TermuxResult {
         val id = ids.getAndIncrement()
         val deferred = CompletableDeferred<TermuxResult>()
-        waiting[id] = deferred
+
 
         val resultIntent = Intent(context, TermuxResultService::class.java).putExtra(EXTRA_ID, id)
         val pi = PendingIntent.getService(
             context, id, resultIntent,
-            PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_MUTABLE,
+            PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_MUTABLE,
         )
         val intent = Intent()
             .setClassName(TERMUX, "com.termux.app.RunCommandService")
@@ -62,16 +62,20 @@ object TermuxBridge {
             .putExtra("com.termux.RUN_COMMAND_WORKDIR", "/data/data/com.termux/files/home")
             .putExtra("com.termux.RUN_COMMAND_BACKGROUND", true)
             .putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", pi)
+        waiting[id] = deferred
         try {
-            context.startService(intent)
+            if (context.startService(intent) == null) return TermuxResult("", "", -1, "Termux が見つかりません")
+            return withTimeoutOrNull(timeoutMs) { deferred.await() }
+                ?: TermuxResult("", "", -1, "時間内に返事がありませんでした")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
-            waiting.remove(id)
             Log.e("TermuxBridge", "start failed", e)
             return TermuxResult("", "", -1, "Termux を呼び出せませんでした: ${e.message}")
+        } finally {
+            waiting.remove(id)
+            pi.cancel()
         }
-        val r = withTimeoutOrNull(timeoutMs) { deferred.await() }
-        waiting.remove(id)
-        return r ?: TermuxResult("", "", -1, "時間内に返事がありませんでした")
     }
 
     const val BASH = "/data/data/com.termux/files/usr/bin/bash"

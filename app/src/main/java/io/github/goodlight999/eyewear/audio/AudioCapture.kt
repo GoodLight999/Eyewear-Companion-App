@@ -28,6 +28,7 @@ class AudioCapture(private val context: Context, private val headset: HeadsetLin
     private var record: AudioRecord? = null
     private var commSet = false
     private var vrDevice: BluetoothDevice? = null
+    private var selectedAddress = ""
 
     @Volatile private var running = false
 
@@ -55,9 +56,28 @@ class AudioCapture(private val context: Context, private val headset: HeadsetLin
         scoWaitMs: Long = 3000,
     ): Boolean {
         stop()
+        return try {
+            startCapture(source, method, glassesAddress, scoWaitMs)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            stop()
+            throw e
+        } catch (e: Exception) {
+            stop()
+            Log.e(TAG, "Recording failed", e)
+            false
+        }
+    }
+
+    private suspend fun startCapture(
+        source: MicSource, method: GlassesMicMethod, glassesAddress: String, scoWaitMs: Long,
+    ): Boolean {
         methodUsed = "スマホのマイク"
         scoOpenMs = -1
-        if (source == MicSource.GLASSES) openGlassesMic(method, glassesAddress, scoWaitMs)
+        selectedAddress = glassesAddress
+        if (source == MicSource.GLASSES) {
+            if (selectedAddress.isBlank()) selectedAddress = headset?.glasses("")?.address.orEmpty()
+            if (selectedAddress.isNotBlank()) openGlassesMic(method, selectedAddress, scoWaitMs)
+        }
 
         val audioSource = if (usingGlassesMic) MediaRecorder.AudioSource.VOICE_COMMUNICATION
         else MediaRecorder.AudioSource.VOICE_RECOGNITION
@@ -78,14 +98,16 @@ class AudioCapture(private val context: Context, private val headset: HeadsetLin
             Log.e(TAG, "AudioRecord init failed", e); closeGlassesMic(); return false
         }
         if (rec.state != AudioRecord.STATE_INITIALIZED) { rec.release(); closeGlassesMic(); return false }
+        record = rec
         if (usingGlassesMic) {
             // 録音に使う入力機器を明示する（communicationDevice は出力側なので使わない）
             am.getDevices(AudioManager.GET_DEVICES_INPUTS)
-                .firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+                .firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO &&
+                    it.address.equals(selectedAddress, true) }
                 ?.let { rec.setPreferredDevice(it) }
         }
         rec.startRecording()
-        record = rec
+        check(rec.recordingState == AudioRecord.RECORDSTATE_RECORDING)
         running = true
         // 開いてすぐの SCO は無音のことがあるので少し待つ
         if (usingGlassesMic) delay(300)
@@ -110,7 +132,9 @@ class AudioCapture(private val context: Context, private val headset: HeadsetLin
         }
         if (method == GlassesMicMethod.VOICE_RECOGNITION && vrDevice == null) return
         // 通話経路でも選んでおく。音声認識モードで開いたときも、録音先をはっきりさせるため
-        val dev = am.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+        val dev = am.availableCommunicationDevices.firstOrNull {
+            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO && (address.isBlank() || it.address.equals(address, true))
+        }
         if (dev != null) {
             commSet = runCatching { am.setCommunicationDevice(dev) }.getOrDefault(false)
             if (commSet && vrDevice == null) {

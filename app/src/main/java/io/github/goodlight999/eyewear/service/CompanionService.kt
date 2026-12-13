@@ -36,7 +36,10 @@ import io.github.goodlight999.eyewear.util.Speaker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
@@ -59,7 +62,11 @@ import java.io.File
  * - CPU だけで動かす（GPU/NPU は起こさない）
  */
 class CompanionService : LifecycleService() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val lifetime = SupervisorJob()
+    private val scope = CoroutineScope(lifetime + Dispatchers.Default)
+    // ジョブの切替はメインスレッドで決め、前回の録音・推論が終わるまで次を開始しない。
+    private val sessionLock = Mutex()
+    private var translationRequested = false
     private lateinit var settings: Settings
     private lateinit var models: ModelManager
     private lateinit var speaker: Speaker
@@ -70,12 +77,10 @@ class CompanionService : LifecycleService() {
     private var wakeLock: PowerManager.WakeLock? = null
 
     // 翻訳
-    private var translateCapture: AudioCapture? = null
     private var translateJob: Job? = null
-    private var workerJob: Job? = null
-    private var segments = newSegmentChannel()
+    private var translateAsrId: String? = null
     private var translateAsr: CohereAsr? = null
-    private var translator: PlamoTranslator? = null
+    @Volatile private var translator: PlamoTranslator? = null
     private var translatorId: String? = null
 
     // エージェント
@@ -99,15 +104,21 @@ class CompanionService : LifecycleService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
-        goForeground()
+        try {
+            goForeground()
+        } catch (e: RuntimeException) {
+            AppState.add("起動失敗", e.message ?: "マイクの権限を確認してください")
+            stopSelf()
+            return START_NOT_STICKY
+        }
         when (intent?.action) {
             ACTION_TRANSLATE_START -> startTranslation()
             ACTION_TRANSLATE_STOP -> stopTranslation()
-            ACTION_TRANSLATE_TOGGLE -> if (translateJob == null) startTranslation() else stopTranslation()
+            ACTION_TRANSLATE_TOGGLE -> if (translationRequested) stopTranslation() else startTranslation()
             ACTION_AGENT -> startAgent(fromHeadset = intent.getBooleanExtra(EXTRA_FROM_HEADSET, false))
             ACTION_SEND_TEXT -> {
                 val text = intent.getStringExtra(EXTRA_TEXT).orEmpty()
-                scope.launch { dispatchText(text) }
+                if (text.isNotBlank()) startAgent(text = text)
             }
             ACTION_QUIT -> { stopEverything(); stopSelf() }
             else -> {}
@@ -119,9 +130,14 @@ class CompanionService : LifecycleService() {
         stopEverything()
         scope.cancel()
         session?.release()
-        speaker.release()
-        translateAsr?.release(); agentAsr?.release(); translator?.release()
-        headset.release()
+        // cancel() は JNI の終了を待たない。全子ジョブの完了後にだけ解放する。
+        lifetime.invokeOnCompletion {
+            Dispatchers.IO.dispatch(kotlin.coroutines.EmptyCoroutineContext, Runnable {
+                speaker.release()
+                translateAsr?.release(); agentAsr?.release(); translator?.release()
+                headset.release()
+            })
+        }
         running = null
         AppState.setMode(Mode.IDLE)
         super.onDestroy()
@@ -133,30 +149,46 @@ class CompanionService : LifecycleService() {
         Channel<FloatArray>(capacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     private fun startTranslation() {
-        if (translateJob != null) return
+        translationRequested = true
+        if (translateJob != null || agentJob != null) return
         AppState.setMode(Mode.TRANSLATING)
         acquireWakeLock()
-        segments = newSegmentChannel()
-        translateJob = scope.launch(Dispatchers.IO) {
-            val ok = runCatching { ensureTranslateModels() }.onFailure {
-                AppState.add("失敗", it.message ?: "モデルを読み込めませんでした")
-            }.getOrDefault(false)
-            if (!ok) { withContext(Dispatchers.Main) { stopTranslation() }; return@launch }
-            val vadPath = models.file(ModelCatalog.VAD, "silero_vad.onnx").absolutePath
-            val segmenter = SpeechSegmenter(vadPath, minSilenceSec = 0.5f, maxSpeechSec = CohereAsr.MAX_SECONDS)
-            val cap = AudioCapture(this@CompanionService, headset)
-            translateCapture = cap
+        val job = scope.launch(Dispatchers.IO) {
+            try {
+                sessionLock.withLock {
+                    currentCoroutineContext().ensureActive()
+                    if (ensureTranslateModels()) recordTranslation()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppState.add("翻訳失敗", e.message ?: "翻訳を開始できませんでした")
+            }
+        }
+        translateJob = job
+        job.invokeOnCompletion {
+            scope.launch(Dispatchers.Main.immediate) {
+                if (translateJob === job) stopTranslation()
+            }
+        }
+    }
+
+    private suspend fun recordTranslation() = coroutineScope {
+        ensureActive()
+        val segments = newSegmentChannel()
+        val vadPath = models.file(ModelCatalog.VAD, "silero_vad.onnx").absolutePath
+        val cap = AudioCapture(this@CompanionService, headset)
+        val segmenter = SpeechSegmenter(vadPath, minSilenceSec = 0.5f, maxSpeechSec = CohereAsr.MAX_SECONDS)
+        try {
             if (!cap.start(settings.translateMic, settings.glassesMicMethod, settings.glassesAddress)) {
                 AppState.add("失敗", "マイクを開けませんでした")
-                segmenter.release()
-                withContext(Dispatchers.Main) { stopTranslation() }
-                return@launch
+                return@coroutineScope
             }
             if (settings.translateMic == MicSource.GLASSES) {
                 AppState.add("マイク", if (cap.usingGlassesMic) "メガネ（${cap.methodUsed}）" else "メガネのマイクを開けず、スマホのマイクで聞いています")
             }
             AppState.setStatus("翻訳中: ${Languages.byPlamo(settings.sourceLang).label} → ${Languages.byPlamo(settings.targetLang).label}")
-            startWorker()
+            val worker = launch(Dispatchers.Default) { translateSegments(segments) }
             try {
                 while (isActive) {
                     val frame = cap.read() ?: break
@@ -164,19 +196,23 @@ class CompanionService : LifecycleService() {
                     for (seg in segmenter.accept(frame)) segments.trySend(seg)
                 }
             } finally {
-                cap.stop()
-                segmenter.release()
+                worker.cancel()
+                segments.cancel()
             }
+        } finally {
+            cap.stop()
+            segmenter.release()
         }
     }
 
-    private fun startWorker() {
-        workerJob?.cancel()
-        workerJob = scope.launch(Dispatchers.Default) {
+    private suspend fun translateSegments(segments: Channel<FloatArray>) {
+        try {
             for (seg in segments) {
+                currentCoroutineContext().ensureActive()
                 val asr = translateAsr ?: continue
                 val tr = translator ?: continue
                 val src = runCatching { asr.transcribe(seg) }.getOrDefault("")
+                currentCoroutineContext().ensureActive()
                 if (src.isBlank()) continue
                 AppState.add("原文", src)
                 val out = runCatching {
@@ -190,22 +226,30 @@ class CompanionService : LifecycleService() {
                         context = settings.context.ifBlank { null },
                     )
                 }.getOrDefault("")
+                currentCoroutineContext().ensureActive()
                 if (out.isBlank()) continue
                 AppState.add("訳", out)
                 if (settings.speakTranslation && AppState.mode.value == Mode.TRANSLATING) {
                     speaker.speak(out, settings.targetLang)
                 }
             }
+        } finally {
+            translator?.clearHistory()
         }
     }
 
+    private fun pauseTranslation() {
+        val job = translateJob
+        translateJob = null
+        job?.cancel()
+        translator?.cancel()
+    }
+
     private fun stopTranslation() {
-        translateCapture?.stop()
-        translateJob?.cancel(); translateJob = null
-        workerJob?.cancel(); workerJob = null
-        segments.close()
-        translator?.clearHistory()
+        translationRequested = false
+        pauseTranslation()
         if (agentJob == null) {
+            speaker.stop()
             AppState.setMode(Mode.IDLE)
             AppState.setStatus("待機中")
             releaseWakeLock()
@@ -223,14 +267,15 @@ class CompanionService : LifecycleService() {
             }
         }
         val lang = Languages.byPlamo(settings.sourceLang).cohere ?: "en"
-        if (translateAsr == null || translateAsr?.lang != lang) {
+        if (translateAsr == null || translateAsr?.lang != lang || translateAsrId != asrSpec.id) {
             AppState.setStatus("書き起こしモデルを読み込み中")
-            translateAsr?.release()
+            translateAsr?.release(); translateAsr = null
             translateAsr = CohereAsr(models.dir(asrSpec), lang, settings.asrThreads)
+            translateAsrId = asrSpec.id
         }
         if (translator == null || translatorId != trSpec.id) {
             AppState.setStatus("翻訳モデルを読み込み中")
-            translator?.release()
+            translator?.release(); translator = null
             val gguf = File(models.dir(trSpec), trSpec.files.first().name)
             translator = PlamoTranslator(gguf, settings.llmThreads)
             translatorId = trSpec.id
@@ -240,64 +285,82 @@ class CompanionService : LifecycleService() {
 
     // ---------- エージェント ----------
 
-    private fun startAgent(fromHeadset: Boolean = false) {
+    private fun startAgent(fromHeadset: Boolean = false, text: String? = null) {
         if (agentJob != null) {
-            // 聞き取り中にもう一度呼ばれたら取りやめ
-            agentJob?.cancel(); agentJob = null
+            if (text != null) {
+                AppState.add("未送信", "前の依頼を処理中です: $text")
+                return
+            }
+            agentJob?.cancel()
             speaker.beepDone()
-            restoreAfterAgent()
             return
         }
-        val wasTranslating = translateJob != null
+        if (text == null && !settings.showWhenLocked &&
+            getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked) {
+            AppState.add("エージェント", "ロック解除後に呼び出してください")
+            return
+        }
+        pauseTranslation()
         acquireWakeLock()
-        agentJob = scope.launch(Dispatchers.IO) {
+        speaker.stop()
+        AppState.setMode(if (text == null) Mode.AGENT_LISTENING else Mode.AGENT_WAITING)
+        val job = scope.launch(Dispatchers.IO) {
             try {
-                // マイクを取り合わないよう、翻訳の録音はいったん止める
-                translateCapture?.stop()
-                translateJob?.cancel(); translateJob = null
-                speaker.stop()
-                AppState.setMode(Mode.AGENT_LISTENING)
-
-                // メガネからの呼び出しには5秒以内に応える必要があるので、モデルを読む前にマイクを開く
-                val cap = openAgentMic(settings.agentMic, fromHeadset) ?: return@launch
-                var loaded: CohereAsr? = null
-                val samples = try {
-                    loaded = ensureAgentAsr() ?: return@launch
-                    speaker.beep()
-                    AppState.setStatus("聞いています")
-                    listenOnce(cap)
-                } finally {
-                    cap.stop()
+                sessionLock.withLock {
+                    currentCoroutineContext().ensureActive()
+                    router.defaultTarget = settings.defaultTarget
+                    if (text == null) listenAndDispatch(fromHeadset) else {
+                        AppState.add("指示", text)
+                        dispatch(router.route(text))
+                    }
                 }
-                val asr = loaded ?: return@launch
-                speaker.beepDone()
-                if (samples.isEmpty()) { AppState.add("エージェント", "声が聞こえませんでした"); return@launch }
-
-                AppState.setStatus("書き起こし中")
-                val text = samples.joinToString(" ") { asr.transcribe(it) }.trim()
-                scheduleAgentAsrUnload()
-                if (text.isBlank()) { speaker.speak("聞き取れませんでした", "ja"); return@launch }
-                AppState.add("指示", text)
-                dispatch(router.route(text))
-            } finally {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppState.add("エージェント失敗", e.message ?: "依頼を処理できませんでした")
+            }
+        }
+        agentJob = job
+        job.invokeOnCompletion {
+            scope.launch(Dispatchers.Main.immediate) {
+                if (agentJob !== job) return@launch
                 agentJob = null
-                withContext(NonCancellable + Dispatchers.Main) {
-                    if (wasTranslating) startTranslation() else restoreAfterAgent()
-                }
+                if (text == null) scheduleAgentAsrUnload()
+                if (translationRequested) startTranslation() else restoreAfterAgent()
             }
         }
     }
 
-    private suspend fun dispatchText(text: String) {
-        if (text.isBlank()) return
+    private suspend fun listenAndDispatch(fromHeadset: Boolean) {
+        // メガネからの呼び出しには5秒以内に応える必要があるので、モデルを読む前にマイクを開く
+        val cap = openAgentMic(settings.agentMic, fromHeadset) ?: return
+        var loaded: CohereAsr? = null
+        val samples = try {
+            loaded = ensureAgentAsr() ?: return
+            currentCoroutineContext().ensureActive()
+            speaker.beep()
+            AppState.setStatus("聞いています")
+            listenOnce(cap)
+        } finally {
+            cap.stop()
+        }
+        val asr = loaded ?: return
+        speaker.beepDone()
+        if (samples.isEmpty()) { AppState.add("エージェント", "声が聞こえませんでした"); return }
+
+        AppState.setStatus("書き起こし中")
+        val text = samples.joinToString(" ") { asr.transcribe(it) }.trim()
+        currentCoroutineContext().ensureActive()
+        if (text.isBlank()) { speaker.speak("聞き取れませんでした", "ja"); return }
         AppState.add("指示", text)
         dispatch(router.route(text))
-        if (agentJob == null) AppState.setMode(if (translateJob != null) Mode.TRANSLATING else Mode.IDLE)
     }
 
     private suspend fun dispatch(cmd: RoutedCommand) {
+        currentCoroutineContext().ensureActive()
         AppState.setMode(Mode.AGENT_WAITING)
         val outcome = dispatcher.send(cmd)
+        currentCoroutineContext().ensureActive()
         val spoken = outcome.spoken ?: return
         if (settings.speakAgentReply) speaker.speak(SpeechText.forSpeech(spoken), "ja", flush = true)
     }
@@ -342,6 +405,7 @@ class CompanionService : LifecycleService() {
         var silentMs = 0
         try {
             while (true) {
+                currentCoroutineContext().ensureActive()
                 val f = cap.read() ?: break
                 elapsed += frameMs
                 out += seg.accept(f)
@@ -351,7 +415,6 @@ class CompanionService : LifecycleService() {
                 if (elapsed > 120_000) break
             }
         } finally {
-            cap.stop()
             seg.release()
         }
         return out
@@ -372,10 +435,10 @@ class CompanionService : LifecycleService() {
         }
         // 翻訳用と同じモデル・同じ言語なら使い回す
         val t = translateAsr
-        if (spec.id == settings.translateAsrModel && t != null && t.lang == "ja") return t
+        if (spec.id == translateAsrId && t != null && t.lang == "ja") return t
         if (agentAsr == null || agentAsrId != spec.id) {
             AppState.setStatus("書き起こしモデルを読み込み中")
-            agentAsr?.release()
+            agentAsr?.release(); agentAsr = null
             agentAsr = CohereAsr(models.dir(spec), "ja", settings.asrThreads)
             agentAsrId = spec.id
         }
@@ -398,7 +461,9 @@ class CompanionService : LifecycleService() {
     // ---------- 共通 ----------
 
     private fun stopEverything() {
-        agentJob?.cancel(); agentJob = null
+        val agent = agentJob
+        agentJob = null
+        agent?.cancel()
         stopTranslation()
         speaker.stop()
         releaseWakeLock()
@@ -430,12 +495,12 @@ class CompanionService : LifecycleService() {
                     return true
                 }
                 if (!settings.mediaButtonForAgent) return false
-                if (ev.action != KeyEvent.ACTION_DOWN) return true
+                if (ev.action != KeyEvent.ACTION_DOWN || ev.repeatCount > 0) return true
                 when (ev.keyCode) {
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK,
                     KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE -> { startAgent(); return true }
                     KeyEvent.KEYCODE_MEDIA_NEXT -> {
-                        if (translateJob == null) startTranslation() else stopTranslation(); return true
+                        if (translationRequested) stopTranslation() else startTranslation(); return true
                     }
                 }
                 return false
@@ -500,7 +565,12 @@ class CompanionService : LifecycleService() {
             val i = Intent(context, CompanionService::class.java).setAction(action)
             if (text != null) i.putExtra(EXTRA_TEXT, text)
             if (fromHeadset) i.putExtra(EXTRA_FROM_HEADSET, true)
-            context.startForegroundService(i)
+            if (action == ACTION_QUIT && running == null) return
+            try {
+                context.startForegroundService(i)
+            } catch (e: RuntimeException) {
+                AppState.add("起動失敗", e.message ?: "サービスを開始できませんでした")
+            }
         }
     }
 }

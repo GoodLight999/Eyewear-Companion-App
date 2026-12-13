@@ -36,8 +36,8 @@ class AgentRouter(var defaultTarget: AgentTarget = AgentTarget.CLAUDE) {
         val text = utterance.trim()
         // 全角英数字を半角に（1文字ずつなので位置がずれない）して小文字で照合する
         val norm = buildString(text.length) {
-            for (c in text) append(if (c in '\uFF01'..'\uFF5E') (c - 0xFEE0) else if (c == '\u3000') ' ' else c)
-        }.lowercase()
+            for (c in text) append((if (c in '\uFF01'..'\uFF5E') (c - 0xFEE0) else if (c == '\u3000') ' ' else c).lowercaseChar())
+        }
         val head = norm.trimStart { it in separators }
         val prefixes = listOf("", "ねえ", "ねぇ", "おい", "hey ", "ok ", "オッケー", "ヘイ")
         for (p in prefixes) {
@@ -47,9 +47,11 @@ class AgentRouter(var defaultTarget: AgentTarget = AgentTarget.CLAUDE) {
                 // 長い別名から試す（"chat gpt" を "gpt" より先に）
                 for (alias in aliases.sortedByDescending { it.length }) {
                     if (rest.startsWith(alias)) {
-                        var cut = text.length - rest.length + alias.length
+                        // 英単語の一部（museum など）は呼びかけではない。
+                        if (alias.last() in 'a'..'z' && rest.getOrNull(alias.length)?.let { it in 'a'..'z' } == true) continue
+                        val cut = text.length - rest.length + alias.length
                         var tail = text.substring(cut)
-                        for (h in honorifics) if (tail.startsWith(h)) { tail = tail.substring(h.length); cut += h.length }
+                        for (h in honorifics) if (tail.startsWith(h)) { tail = tail.substring(h.length) }
                         val body = tail.trimStart { it in separators }.trim()
                         lastTarget = target
                         return RoutedCommand(target, body, explicit = true)

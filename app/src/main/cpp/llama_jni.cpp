@@ -197,10 +197,12 @@ Java_io_github_goodlight999_eyewear_translate_LlamaNative_nativeFree(JNIEnv *, j
     auto *e = reinterpret_cast<Engine *>(handle);
     if (!e) return;
     e->cancel = true;
-    std::lock_guard<std::mutex> lock(e->mu);
-    if (e->sampler) llama_sampler_free(e->sampler);
-    if (e->ctx) llama_free(e->ctx);
-    if (e->model) llama_model_free(e->model);
+    {
+        std::lock_guard<std::mutex> lock(e->mu);
+        if (e->sampler) llama_sampler_free(e->sampler);
+        if (e->ctx) llama_free(e->ctx);
+        if (e->model) llama_model_free(e->model);
+    }
     delete e;
 }
 

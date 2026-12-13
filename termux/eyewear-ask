@@ -30,39 +30,38 @@ run() {
   fi
 }
 
+# 失敗時の自動再送はしない。初回は新規、成功後にだけ継続する。
+case "$agent" in
+  chatgpt) agent=codex ;;
+  claude|codex|gemini) ;;
+  *) echo "知らない宛先です: $agent" >&2; exit 2 ;;
+esac
+marker="$work/.eyewear-$agent-session"
+if [ "$mode" = new ] || [ ! -f "$marker" ]; then
+  mode=new
+  rm -f "$marker" || exit 1
+fi
+# 依頼文をコマンドのオプションとして解釈させない。
+if [[ "$prompt" == -* ]]; then prompt=" $prompt"; fi
+args=()
 case "$agent" in
   claude)
-    if [ "$mode" = "new" ]; then
-      run claude -p "$prompt"
-    else
-      # 直前の会話を続ける。続ける会話がなければ新しく始める。
-      run claude -c -p "$prompt" || run claude -p "$prompt"
-    fi
+    if [ "$mode" != new ]; then args+=(-c); fi
+    run claude "${args[@]}" -p "$prompt" || exit $?
     ;;
-  codex|chatgpt)
-    out="$(mktemp "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/eyewear-codex.XXXXXX")"
-    # -o は最後の返事だけをファイルに書く。proot 経由だと別の場所になるので標準出力も拾う。
-    if [ "$mode" = "new" ]; then
-      log="$(run codex exec --skip-git-repo-check -o "$out" "$prompt" 2>&1)"; rc=$?
-    else
-      log="$(run codex exec --skip-git-repo-check -o "$out" resume --last "$prompt" 2>&1)"; rc=$?
-      if [ $rc -ne 0 ]; then
-        log="$(run codex exec --skip-git-repo-check -o "$out" "$prompt" 2>&1)"; rc=$?
-      fi
-    fi
-    if [ -s "$out" ]; then cat "$out"; else printf '%s\n' "$log"; fi
-    rm -f "$out"
-    exit $rc
+  codex)
+    out="$(mktemp "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/eyewear-codex.XXXXXX")" || exit 1
+    trap 'rm -f "$out"' EXIT
+    output="$out"
+    if ! command -v codex >/dev/null 2>&1; then output="/tmp/${out##*/}"; fi
+    if [ "$mode" != new ]; then args+=(resume --last); fi
+    run codex exec --skip-git-repo-check -o "$output" "${args[@]}" "$prompt" >/dev/null || exit $?
+    if [ ! -s "$out" ]; then echo "Codex の返事が空です" >&2; exit 1; fi
+    cat "$out"
     ;;
   gemini)
-    if [ "$mode" = "new" ]; then
-      run gemini -p "$prompt"
-    else
-      run gemini -r latest -p "$prompt" || run gemini -p "$prompt"
-    fi
-    ;;
-  *)
-    echo "知らない宛先です: $agent" >&2
-    exit 2
+    if [ "$mode" != new ]; then args+=(-r latest); fi
+    run gemini "${args[@]}" -p "$prompt" || exit $?
     ;;
 esac
+touch "$marker"

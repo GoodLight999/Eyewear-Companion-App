@@ -70,12 +70,46 @@ object Mbb {
     const val HOLD_READ = 0x2B17
     const val SWIPE_SET = 0x2B1E
     const val SWIPE_READ = 0x2B1F
+    const val MULTIPOINT_READ = 0x2B2F
+    const val MULTIPOINT_SET = 0x2B2E
+    const val PEERS = 0x2B31
+    const val PREFERRED = 0x2B32
+    const val HOST_ACTION = 0x2B33
+    const val NOISY_VOLUME_READ = 0x2B88
+    const val NOISY_VOLUME_SET = 0x2B87
+    const val PAIR_READ = 0x2B8F
+    const val PAIR_NEW = 0x2B90
 
-    /** 決して送らないもの（工場出荷、接続の正当性、更新サービス 09、ログサービス 0A）。 */
-    private val NEVER_OPS = setOf(0x010D, 0x0113)
-    private val NEVER_SERVICES = setOf(0x09, 0x0A)
-
-    fun allowed(p: MbbPacket): Boolean = p.op !in NEVER_OPS && p.service !in NEVER_SERVICES
+    /** アプリで使う操作と値だけを送信する。 */
+    fun allowed(p: MbbPacket): Boolean {
+        if (p.service !in 0..255 || p.command !in 0..255) return false
+        val f = p.tlvs.singleOrNull()
+        val tags = p.tlvs.map { it.tag }
+        if (p.tlvs.all { it.value.isEmpty() }) return when (p.op) {
+            VERSION -> tags == listOf(7, 10)
+            BATTERY -> tags == listOf(1, 2, 3) || tags == listOf(1)
+            DOUBLE_TAP_READ -> tags in listOf(listOf(1, 2), listOf(3))
+            HOLD_READ -> tags == listOf(1, 2)
+            SWIPE_READ -> tags == listOf(1, 2)
+            WEAR_READ, GREETING_READ, MULTIPOINT_READ, PEERS, NOISY_VOLUME_READ, PAIR_READ -> tags == listOf(1)
+            else -> false
+        }
+        if (f != null && f.value.size == 6) return when (p.op) {
+            PREFERRED -> f.tag == 1
+            HOST_ACTION -> f.tag in listOf(1, 2, 4, 5)
+            else -> false
+        }
+        val value = f?.scalar ?: return false
+        return when (p.op) {
+            DOUBLE_TAP_SET -> (f.tag in 1..2 && TapAction.of(value) != null) ||
+                (f.tag == 4 && value in listOf(0, 255))
+            SWIPE_SET -> f.tag in 1..2 && SwipeAction.of(value) != null
+            HOLD_SET -> f.tag == 4 && value in listOf(0, 255)
+            WEAR_SET, MULTIPOINT_SET, NOISY_VOLUME_SET -> f.tag == 1 && value in 0..1
+            PAIR_NEW -> f.tag == 1 && value == 1
+            else -> false
+        }
+    }
 
     fun crc16(data: ByteArray, from: Int = 0, to: Int = data.size): Int {
         var crc = 0
@@ -159,7 +193,7 @@ data class MbbBattery(val global: Int?, val left: Int?, val right: Int?, val cas
 
 /**
  * どの型のメガネとして話すか。初代 HUAWEI Eyewear（EVI-CG010）は HuaweiPods が「Evian、型番の識別 000139」として扱い、
- * PairFree が HUAWEI Audio Connect の製品ファイルから「HUAWEI Eyewear (2022)」として読んだものと同じ ID なので、既定は EVIAN。
+ * Audio Connect の「HUAWEI Eyewear (2022)」（ZCA0）の操作を既定にする。
  * 実機で返事がおかしければ、GENTLE_MONSTER（AI Life の古い型、ZC01）に切り替えて試せる。
  */
 enum class EyewearProfile(val label: String, val doubleTapReadTags: IntArray) {
@@ -191,6 +225,13 @@ object EyewearCommands {
     fun batteryRead() = MbbPacket.read(Mbb.BATTERY, 1, 2, 3)
     /** tag7 = ソフトの版、tag10 = 型番の文字列（末尾6文字が識別 ID）。 */
     fun versionRead() = MbbPacket.read(Mbb.VERSION, 7, 10)
+    fun multiRead() = MbbPacket.read(Mbb.MULTIPOINT_READ, 1)
+    fun multiWrite(on: Boolean) = MbbPacket.write(Mbb.MULTIPOINT_SET, 1 to if (on) 1 else 0)
+    fun volumeRead() = MbbPacket.read(Mbb.NOISY_VOLUME_READ, 1)
+    fun volumeWrite(on: Boolean) = MbbPacket.write(Mbb.NOISY_VOLUME_SET, 1 to if (on) 1 else 0)
+    fun peersRead() = MbbPacket.read(Mbb.PEERS, 1)
+    fun pairRead() = MbbPacket.read(Mbb.PAIR_READ, 1)
+    fun pairNew() = MbbPacket.write(Mbb.PAIR_NEW, 1 to 1)
     fun doubleTapRead(profile: EyewearProfile) = MbbPacket.read(Mbb.DOUBLE_TAP_READ, *profile.doubleTapReadTags)
     fun doubleTapWrite(side: Side, action: TapAction) = MbbPacket.write(Mbb.DOUBLE_TAP_SET, side.tag to action.wire)
     /** 通話中のダブルタップで出る（tag4: 0 = 出る、FF = なし）。Audio Connect の型だけ。 */
@@ -223,4 +264,64 @@ fun String.hexToBytes(): ByteArray {
     val s = filter { !it.isWhitespace() }
     require(s.length % 2 == 0)
     return ByteArray(s.length / 2) { s.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+}
+
+/** ZCA0 はアプリ内の分類。機器の応答とは区別する。 */
+fun isEvian(id: String?) = id == EyewearCommands.FIRST_GEN_MODEL_ID
+
+fun MbbPacket.switchValue(tag: Int = 1, on: Int = 1, off: Int = 0): Boolean? =
+    when (scalar(tag)) { on -> true; off -> false; else -> null }
+
+
+enum class HostAction(val label: String, val tag: Int) {
+    CONNECT("接続", 1), DISCONNECT("切断", 2), AUTO_ON("自動接続をオン", 4),
+    AUTO_OFF("自動接続をオフ", 5), PREFER("優先端末に設定", 1)
+}
+
+class PairedHost private constructor(
+    val index: Int, val total: Int, val name: String, val status: Int?, val preferred: Boolean?,
+    val automatic: Boolean?, private val mac: ByteArray,
+) {
+    val label get() = "$name · " + mac.take(2).reversed().toByteArray().toHex().uppercase()
+    fun sameDevice(other: PairedHost) = mac.contentEquals(other.mac)
+    fun applied(action: HostAction): Boolean? = when (action) {
+        HostAction.CONNECT -> status?.let { it > 0 }
+        HostAction.DISCONNECT -> status?.let { it == 0 }
+        HostAction.AUTO_ON -> automatic
+        HostAction.AUTO_OFF -> automatic?.not()
+        HostAction.PREFER -> preferred
+    }
+
+    fun command(action: HostAction): MbbPacket {
+        require(applied(action) == false)
+        val op = if (action == HostAction.PREFER) Mbb.PREFERRED else Mbb.HOST_ACTION
+        return MbbPacket(op shr 8, op and 255, listOf(MbbTlv(action.tag, mac.copyOf())))
+    }
+
+    companion object {
+        private fun MbbPacket.num(tag: Int): Int? {
+            val data = field(tag) ?: return null
+            if (data.size !in 1..2) return null
+            return data.fold(0) { n, b -> n * 256 + (b.toInt() and 255) }
+        }
+
+        fun parse(packet: MbbPacket): PairedHost? {
+            if (packet.op != Mbb.PEERS) return null
+            val count = packet.num(2)?.takeIf { it in 1..16 } ?: return null
+            val index = packet.num(3)?.takeIf { it in 0 until count } ?: return null
+            val mac = packet.field(4)?.takeIf { it.size == 6 } ?: return null
+            val name = packet.field(9)?.decodeToString()?.substringBefore('\u0000')
+                ?.filterNot { it.isISOControl() }?.trim()?.take(48)
+            fun flag(tag: Int) = packet.num(tag)?.takeIf { it in 0..1 }?.let { it == 1 }
+            return PairedHost(index, count, name.orEmpty().ifBlank { "機器 ${index + 1}" },
+                packet.num(5), flag(7), flag(8), mac.copyOf())
+        }
+
+        fun complete(packets: List<MbbPacket>): List<PairedHost> {
+            val hosts = packets.mapNotNull { parse(it) }.associateBy { it.index }.values.sortedBy { it.index }
+            if (hosts.any { it.total != hosts.size } || hosts.distinctBy { it.mac.toHex() }.size != hosts.size)
+                return emptyList()
+            return hosts
+        }
+    }
 }

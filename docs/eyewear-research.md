@@ -62,8 +62,8 @@ Huawei が「ダブルタップは5秒以上空けて」と案内しているの
 ### 初代の型（推定）
 
 - HuaweiPods（[Nshpiter/HuaweiPods](https://github.com/Nshpiter/HuaweiPods)）は、型番の識別 `000139` を「HUAWEI Eyewear（Evian）」として扱い、README で「初代 HUAWEI Eyewear: 左右の電池」に対応と書いています。
-- PairFree（[Omega-Destroyer/PairFree](https://github.com/Omega-Destroyer/PairFree)）は、HUAWEI Audio Connect の製品ファイルから「HUAWEI Eyewear (2022)」を ID `000139` として読み、ダブルタップ（左右）・通話中のダブルタップ・スワイプ（左右）・長押しで着信拒否・装着検出・複数台接続などを持つとしています。
-- 同じ ID なので、初代は Audio Connect 側の型だと考えられます。既定の型をこれにし、返事がおかしければ Gentle Monster 型（AI Life の古い型）に切り替えられるようにしました。
+- PairFree（[Omega-Destroyer/PairFree](https://github.com/Omega-Destroyer/PairFree)）は、HUAWEI Audio Connect の製品ファイルから「HUAWEI Eyewear (2022)」をアプリ内 ID ZCA0 として読み、ダブルタップ（左右）・通話中のダブルタップ・スワイプ（左右）・長押しで着信拒否・装着検出・複数台接続などを持つとしています。
+- 日本版の仕様と左右のジェスチャーが一致するため、2022 年版の通信方式を既定にしました。Gentle Monster 方式は旧製品の確認用です。
 
 ### 使う命令
 
@@ -93,3 +93,11 @@ Huawei が「ダブルタップは5秒以上空けて」と案内しているの
 | 制御経路でつながるか、どの型で返事が来るか | 3. 制御経路 | 話し方の型、つなぐ経路（自動 / SDP / 1番 / 16番）、返事を待つ時間 |
 | 公式アプリの画面が自動操作の想定どおりか | 4. 公式アプリの画面 | 保存した画面の記録を見て直す |
 | Termux に CLI と受け口があるか | 5. Termux | — |
+
+## OWNDAYS HW2002-2S C1 の確認資料
+
+- [OWNDAYS 製品情報](https://www.owndays.com/jp/ja/products/HW2002-2S) と [日本版の仕様](https://consumer.huawei.com/jp/wearables/huawei-eyewear/specs/) で販売型番と操作を確認。フレームの色は Bluetooth から判別できないため、画面には対象商品の表示名を使う。
+- [PairFree の製品表](https://github.com/Omega-Destroyer/PairFree/blob/401e3771548fe5b93657216fcc9e1f4c8ab21d5d/data/huawei/devices.json) の 2022 年版と [通信仕様](https://github.com/Omega-Destroyer/PairFree/blob/401e3771548fe5b93657216fcc9e1f4c8ab21d5d/docs/huawei/PROTOCOL.md) を参照。2台同時接続は 2B 2F / 2E、接続先一覧は 2B 31、優先端末と接続操作は 2B 32 / 33、騒音時の音量は 2B 88 / 87、ペアリングは 2B 8F / 90。機器登録の解除は実装しない。
+- [HuaweiPods の識別表](https://github.com/Nshpiter/HuaweiPods/blob/e2cf07eda48575c718d0568c0d762c029835bbea/app/src/main/java/moe/chenxy/huaweipods/pods/HuaweiDeviceInfoRoutePolicy.kt) は Evian を Eyewear 3 と呼ぶ。000139 と日本版 HW2002-2S の対応は実機での確認が必要。ZCA0 を通信上の識別子としては扱わない。
+
+実機では最初に「更新」を押し、機器 ID、ソフトウェアの版、左右の電池と現在値を公式アプリで表示した内容と比較する。片側の操作を一つ変え、再接続して変更側と反対側を検証し、元に戻す。2台同時接続はスマートフォンと PC で接続・再生・切断を順に試す。

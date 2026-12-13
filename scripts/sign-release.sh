@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+: "${EYEWEAR_SIGNING:?GitHub Actions に EYEWEAR_SIGNING を登録してください}"
+expected=137bd21dc44016810e022e3ea969bf7ca25bbc0e29338ad63276e47983ba25a2
+input=app/build/outputs/apk/release/app-release-unsigned.apk
+output=dist/Eyewear-Companion.apk
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+secret=$EYEWEAR_SIGNING
+unset EYEWEAR_SIGNING
+printf '%s\n' "$secret" | tr -d '\r' > "$tmp/bundle"
+unset secret
+head -n 1 "$tmp/bundle" > "$tmp/password"
+tail -n +2 "$tmp/bundle" | base64 --decode > "$tmp/key.p12"
+fingerprint=$(keytool -exportcert -alias eyewear -keystore "$tmp/key.p12" -storetype PKCS12 \
+  -storepass:file "$tmp/password" | sha256sum | cut -d' ' -f1)
+if [[ "$fingerprint" != "$expected" ]]; then
+  echo "初回版と異なる証明書です。配布を中止しました。" >&2
+  exit 1
+fi
+signer=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+"$signer" sign --ks "$tmp/key.p12" --ks-type PKCS12 --ks-key-alias eyewear \
+  --ks-pass "file:$tmp/password" \
+  --out "$tmp/release.apk" "$input"
+"$signer" verify --verbose --print-certs "$tmp/release.apk" | tee "$tmp/check"
+grep -E "certificate SHA-256 digest: $expected$" "$tmp/check"
+grep -Fx 'Number of signers: 1' "$tmp/check"
+mkdir -p dist
+mv "$tmp/release.apk" "$output"
+sha256sum "$output"

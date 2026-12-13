@@ -47,7 +47,7 @@ class GlassesLink(context: Context) {
         if (!hasPermission()) return null
         val bonded = runCatching { adapter?.bondedDevices.orEmpty() }.getOrDefault(emptySet())
         if (address.isNotBlank()) return bonded.firstOrNull { it.address.equals(address, ignoreCase = true) }
-        return bonded.firstOrNull { runCatching { it.name }.getOrNull()?.contains("Eyewear", ignoreCase = true) == true }
+        return bonded.singleOrNull { runCatching { it.name }.getOrNull()?.contains("Eyewear", ignoreCase = true) == true }
     }
 
     class Session internal constructor(
@@ -56,6 +56,7 @@ class GlassesLink(context: Context) {
         private val log: (String) -> Unit,
         private val replyMs: Long,
         val channelUsed: String,
+        val address: String,
     ) {
         /**
          * 1つ送って、同じ命令の返事を待つ。replyMs 以内に来た分をすべて返す（通知が混ざることがある）。
@@ -64,7 +65,8 @@ class GlassesLink(context: Context) {
             require(Mbb.allowed(p)) { "この命令は送りません: $p" }
             while (incoming.tryReceive().isSuccess) { /* 古い返事を捨てる */ }
             val frame = p.encode()
-            log("→ ${frame.toHex()}  ($p)")
+            if (p.op in listOf(Mbb.PREFERRED, Mbb.HOST_ACTION)) log("→ 接続先の変更")
+            else log("→ ${frame.toHex()}  ($p)")
             withContext(Dispatchers.IO) {
                 socket.outputStream.write(frame)
                 socket.outputStream.flush()
@@ -72,9 +74,12 @@ class GlassesLink(context: Context) {
             val got = ArrayList<MbbPacket>()
             withTimeoutOrNull(replyMs) {
                 while (true) {
-                    val r = incoming.receive()
+                    val r = incoming.receiveCatching().getOrNull() ?: break
                     got += r
-                    if (r.service == p.service && r.command == p.command) break
+                    if (r.op == p.op) {
+                        if (p.op != Mbb.PEERS) break
+                        if (io.github.goodlight999.eyewear.core.PairedHost.complete(got).isNotEmpty()) break
+                    }
                 }
             }
             delay(GAP_MS)
@@ -98,11 +103,11 @@ class GlassesLink(context: Context) {
         check(hasPermission()) { "近くのデバイスの権限がありません" }
         val dev = findGlasses(address) ?: error("ペアリング済みのメガネが見つかりません")
         val (socket, used) = connect(dev, channel, log)
-        val incoming = Channel<MbbPacket>(Channel.UNLIMITED)
+        val incoming = Channel<MbbPacket>(128)
         coroutineScope {
             val reader: Job = launch(Dispatchers.IO) { readLoop(socket, incoming, log) }
             try {
-                Session(socket, incoming, log, replyMs, used).block()
+                Session(socket, incoming, log, replyMs, used, dev.address).block()
             } finally {
                 runCatching { socket.close() }
                 reader.cancel()
@@ -119,15 +124,17 @@ class GlassesLink(context: Context) {
             while (true) {
                 val n = input.read(buf)
                 if (n <= 0) break
-                log("← ${buf.copyOf(n).toHex()}")
                 for (p in stream.feed(buf, n)) {
-                    log("   読めた: $p")
+                    // 接続先の名称やアドレス、機器識別情報は記録に含めない。
+                    if (p.op in listOf(Mbb.PEERS, Mbb.PREFERRED, Mbb.HOST_ACTION, Mbb.VERSION, 0x2B36)) log("← 識別情報を省略")
+                    else log("← $p")
                     out.trySend(p)
                 }
             }
         } catch (_: IOException) {
             // 切断
         }
+        out.close()
         if (stream.dropped > 0) log("読めなかったバイト: ${stream.dropped}")
     }
 
@@ -154,8 +161,15 @@ class GlassesLink(context: Context) {
                         delay(CONNECT_TIMEOUT_MS)
                         if (isActive) runCatching { s.close() }
                     }
-                    try { s.connect() } finally { watchdog.cancel() }
-                    s
+                    try {
+                        s.connect()
+                        s
+                    } catch (e: Exception) {
+                        runCatching { s.close() }
+                        throw e
+                    } finally {
+                        watchdog.cancel()
+                    }
                 }
             }
             r.onSuccess { log("つながりました（$name）"); return it to name }

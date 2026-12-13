@@ -52,15 +52,15 @@ class HeadsetLink(context: Context) {
     }
 
     /**
-     * つながっているメガネ。address が空なら、名前に Eyewear を含むもの、なければ最初の1台。
+     * つながっているメガネ。address が空なら、名前に Eyewear を含む機器が1台のときだけ選ぶ。
      */
     @SuppressLint("MissingPermission")
     suspend fun glasses(address: String): BluetoothDevice? {
         val h = headset() ?: return null
         val devices = runCatching { h.connectedDevices }.getOrDefault(emptyList())
         if (address.isNotBlank()) return devices.firstOrNull { it.address.equals(address, ignoreCase = true) }
-        return devices.firstOrNull { runCatching { it.name }.getOrNull()?.contains("Eyewear", ignoreCase = true) == true }
-            ?: devices.firstOrNull()
+        return devices.singleOrNull { runCatching { it.name }.getOrNull()?.contains("Eyewear", ignoreCase = true) == true }
+
     }
 
     @SuppressLint("MissingPermission")
@@ -79,16 +79,21 @@ class HeadsetLink(context: Context) {
     suspend fun startVoiceRecognition(device: BluetoothDevice, waitMs: Long): Long? {
         val h = headset() ?: return null
         val t0 = SystemClock.elapsedRealtime()
-        if (!audioConnected(device)) {
-            val ok = runCatching { h.startVoiceRecognition(device) }.getOrDefault(false)
-            if (!ok) return null
+        if (audioConnected(device)) return null
+        if (!runCatching { h.startVoiceRecognition(device) }.getOrDefault(false)) return null
+        var opened = false
+        try {
+            while (SystemClock.elapsedRealtime() - t0 < waitMs) {
+                if (audioConnected(device)) {
+                    opened = true
+                    return SystemClock.elapsedRealtime() - t0
+                }
+                delay(50)
+            }
+            return null
+        } finally {
+            if (!opened) stopVoiceRecognition(device)
         }
-        while (SystemClock.elapsedRealtime() - t0 < waitMs) {
-            if (audioConnected(device)) return SystemClock.elapsedRealtime() - t0
-            delay(50)
-        }
-        stopVoiceRecognition(device)
-        return null
     }
 
     @SuppressLint("MissingPermission")
@@ -103,7 +108,7 @@ class HeadsetLink(context: Context) {
     suspend fun acknowledge(address: String): Boolean {
         val dev = glasses(address) ?: return false
         val ok = startVoiceRecognition(dev, waitMs = 1500) != null
-        stopVoiceRecognition(dev)
+        if (ok) stopVoiceRecognition(dev)
         return ok
     }
 
