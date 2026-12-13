@@ -36,6 +36,14 @@ jobs:
       - name: APK を作る
         run: ./gradlew --no-daemon :app:assembleDebug :app:assembleRelease
 
+      - name: APK に入ったネイティブライブラリを確かめる
+        run: |
+          for f in app/build/outputs/apk/*/*.apk; do
+            echo "$f"; unzip -l "$f" | grep -E '\.so$'
+            unzip -l "$f" | grep -q libeyewear_llama.so
+            unzip -l "$f" | grep -q libsherpa-onnx-jni.so
+          done
+
       - uses: actions/upload-artifact@v4
         with:
           name: eyewear-companion-apk

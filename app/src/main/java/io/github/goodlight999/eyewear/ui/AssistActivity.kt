@@ -1,6 +1,7 @@
 package io.github.goodlight999.eyewear.ui
 
 import android.app.Activity
+import android.os.Build
 import android.os.Bundle
 import io.github.goodlight999.eyewear.service.CompanionService
 
@@ -14,6 +15,11 @@ class AssistActivity : Activity() {
         super.onCreate(savedInstanceState)
         CompanionService.send(this, CompanionService.ACTION_AGENT)
         finish()
-        overridePendingTransition(0, 0)
+        if (Build.VERSION.SDK_INT >= 34) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+        }
     }
 }
