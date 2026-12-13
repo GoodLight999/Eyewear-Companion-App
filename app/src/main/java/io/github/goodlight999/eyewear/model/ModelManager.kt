@@ -4,11 +4,21 @@ import android.app.DownloadManager
 import android.content.Context
 import android.net.Uri
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import io.github.goodlight999.eyewear.core.DownloadState
+import io.github.goodlight999.eyewear.core.handPlacedMatches
+import io.github.goodlight999.eyewear.core.localFileReady
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * モデルの置き場所と取得。
  * 取得は DownloadManager に任せる（画面を閉じても続き、途中で切れても再開できる）。
+ * 手で置いたファイル（取得の記録がないもの）は、「取得」を押したときに配布元へ大きさだけ問い合わせ、
+ * 1バイトも違わなければそのまま使う。違えば取り直し、確かめられなければ消さずに残す。
  */
 class ModelManager(private val context: Context) {
     private val root: File = File(context.getExternalFilesDir(null), "models").apply { mkdirs() }
@@ -49,10 +59,11 @@ class ModelManager(private val context: Context) {
         val length = target.length()
         // 完了確認後はシステムのダウンロード履歴が消えても使えるようにする。
         val marker = File(target.path + ".size")
-        if (row == null) return length > 0 && marker.isFile && marker.readText().toLongOrNull() == length
-        if (!row.complete(length)) return false
-        if (!marker.isFile || marker.readText() != length.toString()) marker.writeText(length.toString())
-        return true
+        val ok = localFileReady(length, row, if (marker.isFile) marker.readText().toLongOrNull() else null)
+        if (ok && row != null && row.complete(length) && (!marker.isFile || marker.readText() != length.toString())) {
+            marker.writeText(length.toString())
+        }
+        return ok
     }
 
     fun isReady(spec: ModelSpec): Boolean = runCatching {
@@ -63,24 +74,71 @@ class ModelManager(private val context: Context) {
         }
     }.getOrDefault(false)
 
-    fun download(spec: ModelSpec, wifiOnly: Boolean) {
-        val rows = downloads(spec)
-        for (mf in spec.files) {
-            val target = file(spec, mf.name)
-            val row = rows[target.absolutePath]
-            if (row?.active == true || ready(target, row)) continue
-            File(target.path + ".size").delete()
-            if (target.exists() && !target.delete()) error("取得途中のファイルを削除できません")
-            val req = DownloadManager.Request(Uri.parse(mf.url))
-                .setTitle("${spec.label}: ${mf.name}")
-                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
-                .setDestinationUri(Uri.fromFile(target))
-                .setAllowedOverMetered(!wifiOnly)
-                .setAllowedOverRoaming(false)
-            if (wifiOnly) req.setAllowedNetworkTypes(DownloadManager.Request.NETWORK_WIFI)
-            dm.enqueue(req)
+    /** 取得を始める。戻り値は記録に残す一言（手で置いたファイルを確かめた結果など）。 */
+    suspend fun download(spec: ModelSpec, wifiOnly: Boolean): List<String> = withContext(Dispatchers.IO) {
+        gate.withLock {
+            // 続けて押されても、前の確認と取得の登録が終わってから今の状況を読み直す（同じファイルを二重に取らない）。
+            val notes = ArrayList<String>()
+            val rows = downloads(spec)
+            for (mf in spec.files) {
+                val target = file(spec, mf.name)
+                val row = rows[target.absolutePath]
+                if (row?.active == true || ready(target, row)) continue
+                if (target.isFile && target.length() > 0) {
+                    val remote = remoteLength(mf.url)
+                    if (handPlacedMatches(target.length(), remote)) {
+                        File(target.path + ".size").writeText(target.length().toString())
+                        notes += "${mf.name}: 端末にあるファイルの大きさが配布元と一致したので、そのまま使います"
+                        continue
+                    }
+                    if (remote == null) {
+                        notes += "${mf.name}: 端末にあるファイルを配布元と比べられなかったので、消さずに残しました。通信できるときにもう一度押してください"
+                        continue
+                    }
+                    notes += "${mf.name}: 端末にあるファイルの大きさが配布元と違うので、取り直します"
+                }
+                File(target.path + ".size").delete()
+                if (target.exists() && !target.delete()) error("取得途中のファイルを削除できません")
+                val req = DownloadManager.Request(Uri.parse(mf.url))
+                    .setTitle("${spec.label}: ${mf.name}")
+                    .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
+                    .setDestinationUri(Uri.fromFile(target))
+                    .setAllowedOverMetered(!wifiOnly)
+                    .setAllowedOverRoaming(false)
+                if (wifiOnly) req.setAllowedNetworkTypes(DownloadManager.Request.NETWORK_WIFI)
+                dm.enqueue(req)
+            }
+            notes
         }
     }
+
+    /**
+     * 配布元のファイルの大きさ。中身は取らず HEAD だけ送る。
+     * Hugging Face は転送先へ移す前の返事に X-Linked-Size を付けるので、あればそれを使う。分からなければ null。
+     */
+    private fun remoteLength(url: String): Long? = runCatching {
+        var u = URL(url)
+        repeat(6) {
+            val c = (u.openConnection() as HttpURLConnection).apply {
+                requestMethod = "HEAD"
+                instanceFollowRedirects = false
+                connectTimeout = 10_000
+                readTimeout = 10_000
+            }
+            try {
+                val code = c.responseCode
+                c.getHeaderField("X-Linked-Size")?.toLongOrNull()?.takeIf { it > 0 }?.let { return it }
+                when (code) {
+                    in 300..399 -> u = URL(u, c.getHeaderField("Location") ?: return null)
+                    in 200..299 -> return c.contentLengthLong.takeIf { it > 0 }
+                    else -> return null
+                }
+            } finally {
+                c.disconnect()
+            }
+        }
+        null
+    }.getOrNull()
 
     fun progress(spec: ModelSpec): Float? {
         val rows = runCatching { downloads(spec) }.getOrNull()?.values ?: return null
@@ -95,4 +153,9 @@ class ModelManager(private val context: Context) {
     }
 
     fun usedBytes(spec: ModelSpec): Long = dir(spec).listFiles()?.sumOf { it.length() } ?: 0L
+
+    private companion object {
+        /** 画面ごとに ModelManager を作っても、取得の確認と登録は一つずつ行う。 */
+        val gate = Mutex()
+    }
 }

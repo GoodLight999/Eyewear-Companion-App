@@ -162,7 +162,7 @@ private fun DiagnosticsScreen(settings: Settings) {
         item { Section("3. メガネの制御経路（生データ）") }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(enabled = !glasses.busy, onClick = { GlassesController.readAll(context) }) { Text("読む（${settings.glassesProfile.name}）") }
+                OutlinedButton(enabled = !glasses.busy, onClick = { GlassesController.readAll(context, detail = true) }) { Text("読む（${settings.glassesProfile.name}）") }
                 TextButton(onClick = { GlassesController.clearRaw() }) { Text("消す") }
             }
             if (glasses.lastResult.isNotBlank()) Text(glasses.lastResult, fontSize = 13.sp)

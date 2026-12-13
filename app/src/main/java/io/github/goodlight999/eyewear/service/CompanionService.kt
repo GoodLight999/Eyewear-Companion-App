@@ -66,6 +66,8 @@ class CompanionService : LifecycleService() {
     private val scope = CoroutineScope(lifetime + Dispatchers.Default)
     // ジョブの切替はメインスレッドで決め、前回の録音・推論が終わるまで次を開始しない。
     private val sessionLock = Mutex()
+    // マイクだけの鍵。翻訳の書き起こしが残っていても、録音を閉じた時点でエージェントがマイクを開けるようにする。
+    private val micLock = Mutex()
     private var translationRequested = false
     private lateinit var settings: Settings
     private lateinit var models: ModelManager
@@ -179,7 +181,7 @@ class CompanionService : LifecycleService() {
         val vadPath = models.file(ModelCatalog.VAD, "silero_vad.onnx").absolutePath
         val cap = AudioCapture(this@CompanionService, headset)
         val segmenter = SpeechSegmenter(vadPath, minSilenceSec = 0.5f, maxSpeechSec = CohereAsr.MAX_SECONDS)
-        try {
+        micLock.withLock { try {
             if (!cap.start(settings.translateMic, settings.glassesMicMethod, settings.glassesAddress)) {
                 AppState.add("失敗", "マイクを開けませんでした")
                 return@coroutineScope
@@ -202,7 +204,7 @@ class CompanionService : LifecycleService() {
         } finally {
             cap.stop()
             segmenter.release()
-        }
+        } }
     }
 
     private suspend fun translateSegments(segments: Channel<FloatArray>) {
@@ -306,13 +308,11 @@ class CompanionService : LifecycleService() {
         AppState.setMode(if (text == null) Mode.AGENT_LISTENING else Mode.AGENT_WAITING)
         val job = scope.launch(Dispatchers.IO) {
             try {
-                sessionLock.withLock {
+                if (text == null) listenAndDispatch(fromHeadset) else sessionLock.withLock {
                     currentCoroutineContext().ensureActive()
                     router.defaultTarget = settings.defaultTarget
-                    if (text == null) listenAndDispatch(fromHeadset) else {
-                        AppState.add("指示", text)
-                        dispatch(router.route(text))
-                    }
+                    AppState.add("指示", text)
+                    dispatch(router.route(text))
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -331,29 +331,44 @@ class CompanionService : LifecycleService() {
         }
     }
 
+    /**
+     * 声での依頼。メガネからの呼び出しには5秒以内に応える必要があるので、
+     * 翻訳の書き起こしやモデルの読み込みを待たずに、マイクだけ先に開く（sessionLock は書き起こしの直前まで取らない）。
+     */
     private suspend fun listenAndDispatch(fromHeadset: Boolean) {
-        // メガネからの呼び出しには5秒以内に応える必要があるので、モデルを読む前にマイクを開く
-        val cap = openAgentMic(settings.agentMic, fromHeadset) ?: return
-        var loaded: CohereAsr? = null
-        val samples = try {
-            loaded = ensureAgentAsr() ?: return
-            currentCoroutineContext().ensureActive()
-            speaker.beep()
-            AppState.setStatus("聞いています")
-            listenOnce(cap)
-        } finally {
-            cap.stop()
-        }
-        val asr = loaded ?: return
-        speaker.beepDone()
-        if (samples.isEmpty()) { AppState.add("エージェント", "声が聞こえませんでした"); return }
+        micLock.lock()
+        var micHeld = true
+        try {
+            val cap = openAgentMic(settings.agentMic, fromHeadset) ?: return
+            var loaded: CohereAsr? = null
+            val samples = try {
+                loaded = ensureAgentAsr() ?: return
+                currentCoroutineContext().ensureActive()
+                speaker.beep()
+                AppState.setStatus("聞いています")
+                listenOnce(cap)
+            } finally {
+                cap.stop()
+                micHeld = false
+                micLock.unlock()
+            }
+            val asr = loaded ?: return
+            speaker.beepDone()
+            if (samples.isEmpty()) { AppState.add("エージェント", "声が聞こえませんでした"); return }
 
-        AppState.setStatus("書き起こし中")
-        val text = samples.joinToString(" ") { asr.transcribe(it) }.trim()
-        currentCoroutineContext().ensureActive()
-        if (text.isBlank()) { speaker.speak("聞き取れませんでした", "ja"); return }
-        AppState.add("指示", text)
-        dispatch(router.route(text))
+            sessionLock.withLock {
+                currentCoroutineContext().ensureActive()
+                router.defaultTarget = settings.defaultTarget
+                AppState.setStatus("書き起こし中")
+                val text = samples.joinToString(" ") { asr.transcribe(it) }.trim()
+                currentCoroutineContext().ensureActive()
+                if (text.isBlank()) { speaker.speak("聞き取れませんでした", "ja"); return }
+                AppState.add("指示", text)
+                dispatch(router.route(text))
+            }
+        } finally {
+            if (micHeld) micLock.unlock()
+        }
     }
 
     private suspend fun dispatch(cmd: RoutedCommand) {

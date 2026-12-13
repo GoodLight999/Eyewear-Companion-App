@@ -42,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,6 +66,7 @@ import io.github.goodlight999.eyewear.model.ModelManager
 import io.github.goodlight999.eyewear.model.ModelSpec
 import io.github.goodlight999.eyewear.service.CompanionService
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
@@ -280,6 +282,8 @@ internal fun Section(title: String) {
 
 @Composable
 internal fun ModelRow(models: ModelManager, spec: ModelSpec, tick: Int) {
+    val scope = rememberCoroutineScope()
+    var checking by remember { mutableStateOf(false) }
     val ready = models.isReady(spec).also { tick }
     val progress = models.progress(spec).also { tick }
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
@@ -294,7 +298,15 @@ internal fun ModelRow(models: ModelManager, spec: ModelSpec, tick: Int) {
             when {
                 progress != null -> Text("${(progress * 100).toInt()}%")
                 ready -> TextButton(onClick = { models.delete(spec) }) { Text("消す") }
-                else -> TextButton(onClick = { runCatching { models.download(spec, wifiOnly = true) }.onFailure { AppState.add("取得失敗", it.message.orEmpty()) } }) { Text("取得") }
+                else -> TextButton(enabled = !checking, onClick = {
+                    checking = true
+                    scope.launch {
+                        runCatching { models.download(spec, wifiOnly = true) }
+                            .onSuccess { notes -> notes.forEach { AppState.add("モデル", it) } }
+                            .onFailure { AppState.add("取得失敗", it.message.orEmpty()) }
+                        checking = false
+                    }
+                }) { Text(if (checking) "確認中" else "取得") }
             }
         }
         if (progress != null) LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())

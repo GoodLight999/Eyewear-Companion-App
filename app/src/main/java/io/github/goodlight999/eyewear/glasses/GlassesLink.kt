@@ -7,6 +7,10 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothSocket
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import io.github.goodlight999.eyewear.core.DevicePick
+import io.github.goodlight999.eyewear.core.MbbRedact
 import io.github.goodlight999.eyewear.SppChannel
 import io.github.goodlight999.eyewear.core.Mbb
 import io.github.goodlight999.eyewear.core.MbbPacket
@@ -32,7 +36,8 @@ import java.util.UUID
  * - 公式アプリ（AI Life / Audio Connect）がつながっていると、メガネはそちらとしか話さないことがある
  * - 送る前に Mbb.allowed で、初期化・更新・ログ取得などの危ない命令を必ず止める
  *
- * 初代（EVI-CG010）で動くことはまだ確かめていない。返事の生データを記録に残すので、実機で確かめる。
+ * 初代（EVI-CG010）で動くことはまだ確かめていない。診断画面から読むときだけ、返事の中身を
+ * （接続先のアドレスや名前などを伏せて）記録に残すので、実機で確かめる。
  */
 class GlassesLink(context: Context) {
     private val app = context.applicationContext
@@ -41,13 +46,22 @@ class GlassesLink(context: Context) {
     fun hasPermission(): Boolean =
         app.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
 
-    /** ペアリング済みのメガネ。address が空なら、名前に Eyewear を含むもの。 */
+    /**
+     * ペアリング済みのメガネ。address が空なら、名前に Eyewear を含むものが1台のときだけ。
+     * そういう機器がなければ、音楽用（A2DP）につながっている機器が1台だけのときにそれ。
+     */
     @SuppressLint("MissingPermission")
     fun findGlasses(address: String): BluetoothDevice? {
         if (!hasPermission()) return null
         val bonded = runCatching { adapter?.bondedDevices.orEmpty() }.getOrDefault(emptySet())
         if (address.isNotBlank()) return bonded.firstOrNull { it.address.equals(address, ignoreCase = true) }
-        return bonded.singleOrNull { runCatching { it.name }.getOrNull()?.contains("Eyewear", ignoreCase = true) == true }
+        val connected = runCatching {
+            app.getSystemService(AudioManager::class.java).getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                .filter { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }.map { it.address }.toSet()
+        }.getOrDefault(emptySet())
+        val picked = DevicePick.pick(bonded.map { runCatching { it.name }.getOrNull() to it.address }, connected)
+            ?: return null
+        return bonded.firstOrNull { it.address == picked }
     }
 
     class Session internal constructor(
@@ -98,6 +112,7 @@ class GlassesLink(context: Context) {
         channel: SppChannel,
         replyMs: Long,
         log: (String) -> Unit,
+        detail: Boolean = false,
         block: suspend Session.() -> T,
     ): Result<T> = runCatching {
         check(hasPermission()) { "近くのデバイスの権限がありません" }
@@ -105,7 +120,7 @@ class GlassesLink(context: Context) {
         val (socket, used) = connect(dev, channel, log)
         val incoming = Channel<MbbPacket>(128)
         coroutineScope {
-            val reader: Job = launch(Dispatchers.IO) { readLoop(socket, incoming, log) }
+            val reader: Job = launch(Dispatchers.IO) { readLoop(socket, incoming, log, detail) }
             try {
                 Session(socket, incoming, log, replyMs, used, dev.address).block()
             } finally {
@@ -116,7 +131,8 @@ class GlassesLink(context: Context) {
         }
     }
 
-    private fun readLoop(socket: BluetoothSocket, out: Channel<MbbPacket>, log: (String) -> Unit) {
+    /** detail のときは、返事の中身（MbbRedact で伏せたもの）と、読めなかったバイトの数と先頭を記録する。 */
+    private fun readLoop(socket: BluetoothSocket, out: Channel<MbbPacket>, log: (String) -> Unit, detail: Boolean) {
         val stream = MbbStream()
         val buf = ByteArray(1024)
         try {
@@ -124,11 +140,18 @@ class GlassesLink(context: Context) {
             while (true) {
                 val n = input.read(buf)
                 if (n <= 0) break
+                val before = stream.dropped
                 for (p in stream.feed(buf, n)) {
-                    // 接続先の名称やアドレス、機器識別情報は記録に含めない。
-                    if (p.op in listOf(Mbb.PEERS, Mbb.PREFERRED, Mbb.HOST_ACTION, Mbb.VERSION, 0x2B36)) log("← 識別情報を省略")
-                    else log("← $p")
+                    when {
+                        detail -> log("← ${MbbRedact.describe(p)}")
+                        // 接続先の名称やアドレス、機器識別情報は記録に含めない。
+                        p.op in listOf(Mbb.PEERS, Mbb.PREFERRED, Mbb.HOST_ACTION, Mbb.VERSION, 0x2B36) -> log("← 識別情報を省略")
+                        else -> log("← $p")
+                    }
                     out.trySend(p)
+                }
+                if (detail && stream.dropped > before) {
+                    log("← 読めなかったバイト ${stream.dropped - before}（この受信の先頭 ${buf.copyOf(minOf(n, 4)).toHex()}、全${n}バイト）")
                 }
             }
         } catch (_: IOException) {

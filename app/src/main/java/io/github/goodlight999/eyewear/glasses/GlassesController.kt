@@ -68,7 +68,10 @@ object GlassesController {
         _state.value = GlassesState()
     }
 
-    private fun run(context: Context, title: String, block: suspend GlassesLink.Session.(EyewearProfile) -> String) {
+    private fun run(
+        context: Context, title: String, detail: Boolean = false,
+        block: suspend GlassesLink.Session.(EyewearProfile) -> String,
+    ) {
         if (!lock.tryLock()) return
         val app = context.applicationContext
         val settings = Settings(app)
@@ -77,7 +80,7 @@ object GlassesController {
         _state.update { it.copy(busy = true, lastResult = "$title…") }
         scope.launch {
             try {
-                val r = GlassesLink(app).session(target, settings.sppChannel, settings.glassesReplyMs.toLong(), ::log) {
+                val r = GlassesLink(app).session(target, settings.sppChannel, settings.glassesReplyMs.toLong(), ::log, detail) {
                     _state.update {
                         if (it.address == address) it.copy(channelUsed = channelUsed)
                         else GlassesState(busy = true, address = address, channelUsed = channelUsed)
@@ -153,7 +156,8 @@ object GlassesController {
         )
     }
 
-    fun readAll(context: Context) = run(context, "読み取り") { profile ->
+    /** detail は診断画面から読むとき。返事の中身を（伏せるべき値は伏せて）記録に残す。 */
+    fun readAll(context: Context, detail: Boolean = false) = run(context, "読み取り", detail) { profile ->
         val got = readInto(profile)
         if (got.isEmpty()) "返事がありませんでした。型の選択か、つなぐ経路を変えて試してください" else "${got.joinToString("・")}を読めました"
     }
