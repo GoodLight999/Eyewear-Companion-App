@@ -7,3 +7,10 @@ data class DownloadState(
     fun complete(length: Long): Boolean =
         successful && !active && length > 0 && bytes == length && (total <= 0 || total == length)
 }
+
+/**
+ * 手で置いたファイル（取得の記録がないもの）を使ってよいか。配布元が答えた大きさと1バイトも違わないときだけ使う。
+ * 大きさを確かめられなかったときは false（その場合も消さずに残す）。
+ */
+fun handPlacedMatches(localLength: Long, remoteLength: Long?): Boolean =
+    localLength > 0 && remoteLength != null && remoteLength == localLength

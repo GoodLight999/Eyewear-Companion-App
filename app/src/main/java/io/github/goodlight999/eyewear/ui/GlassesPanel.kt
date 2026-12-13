@@ -47,6 +47,7 @@ import io.github.goodlight999.eyewear.core.HostAction
 import io.github.goodlight999.eyewear.core.Side
 import io.github.goodlight999.eyewear.core.SwipeAction
 import io.github.goodlight999.eyewear.core.TapAction
+import io.github.goodlight999.eyewear.core.DevicePick
 import io.github.goodlight999.eyewear.core.isEvian
 import io.github.goodlight999.eyewear.glasses.GlassesController
 import java.text.DateFormat
@@ -66,6 +67,7 @@ internal fun GlassesPanel(settings: Settings) {
     var change by remember { mutableStateOf<Change?>(null) }
     var address by remember { mutableStateOf(settings.glassesAddress) }
     var revision by remember { mutableStateOf(0) }
+    var resumes by remember { mutableStateOf(0) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { revision++ }
     val audio = remember { app.getSystemService(AudioManager::class.java) }
     val activity = context as? androidx.activity.ComponentActivity
@@ -75,7 +77,7 @@ internal fun GlassesPanel(settings: Settings) {
             override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) { revision++ }
         }
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) revision++
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) { revision++; resumes++ }
         }
         activity?.lifecycle?.addObserver(observer)
         audio.registerAudioDeviceCallback(events, null)
@@ -94,7 +96,14 @@ internal fun GlassesPanel(settings: Settings) {
                 .sortedByDescending { it.first.contains("Eyewear", true) }
         }.getOrDefault(emptyList())
     }
-    val target = if (address.isBlank()) devices.singleOrNull { it.first.contains("Eyewear", true) }
+    val a2dp = remember(revision) {
+        runCatching {
+            audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                .filter { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }.map { it.address }.toSet()
+        }.getOrDefault(emptySet())
+    }
+    val target = if (address.isBlank()) DevicePick.pick(devices.map { it.first to it.second }, a2dp)
+            ?.let { picked -> devices.find { it.second == picked } }
         else devices.find { it.second.equals(address, true) }
     val connected = remember(revision, target) {
         target != null && audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
@@ -105,8 +114,9 @@ internal fun GlassesPanel(settings: Settings) {
     val canWrite = fresh && !st.busy && !st.failed &&
         (isEvian(st.modelId) || (address.isNotBlank() && st.modelId == null && st.version != null))
     LaunchedEffect(target) { change = null }
-    LaunchedEffect(connected, target, revision) {
-        if (connected && !st.busy && (!fresh || System.currentTimeMillis() - st.readAt > 120_000L)) {
+    // 自動の読み取りは画面を開いたときだけ。接続が変わったときは表示を直すだけで、メガネとの制御接続は開かない（省電力）。
+    LaunchedEffect(resumes) {
+        if (resumes > 0 && connected && !st.busy && (!fresh || System.currentTimeMillis() - st.readAt > 120_000L)) {
             GlassesController.readAll(app)
         }
     }

@@ -4,11 +4,18 @@ import android.app.DownloadManager
 import android.content.Context
 import android.net.Uri
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import io.github.goodlight999.eyewear.core.DownloadState
+import io.github.goodlight999.eyewear.core.handPlacedMatches
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * モデルの置き場所と取得。
  * 取得は DownloadManager に任せる（画面を閉じても続き、途中で切れても再開できる）。
+ * 手で置いたファイル（取得の記録がないもの）は、「取得」を押したときに配布元へ大きさだけ問い合わせ、
+ * 1バイトも違わなければそのまま使う。違えば取り直し、確かめられなければ消さずに残す。
  */
 class ModelManager(private val context: Context) {
     private val root: File = File(context.getExternalFilesDir(null), "models").apply { mkdirs() }
@@ -63,12 +70,27 @@ class ModelManager(private val context: Context) {
         }
     }.getOrDefault(false)
 
-    fun download(spec: ModelSpec, wifiOnly: Boolean) {
+    /** 取得を始める。戻り値は記録に残す一言（手で置いたファイルを確かめた結果など）。 */
+    suspend fun download(spec: ModelSpec, wifiOnly: Boolean): List<String> = withContext(Dispatchers.IO) {
+        val notes = ArrayList<String>()
         val rows = downloads(spec)
         for (mf in spec.files) {
             val target = file(spec, mf.name)
             val row = rows[target.absolutePath]
             if (row?.active == true || ready(target, row)) continue
+            if (target.isFile && target.length() > 0) {
+                val remote = remoteLength(mf.url)
+                if (handPlacedMatches(target.length(), remote)) {
+                    File(target.path + ".size").writeText(target.length().toString())
+                    notes += "${mf.name}: 端末にあるファイルの大きさが配布元と一致したので、そのまま使います"
+                    continue
+                }
+                if (remote == null) {
+                    notes += "${mf.name}: 端末にあるファイルを配布元と比べられなかったので、消さずに残しました。通信できるときにもう一度押してください"
+                    continue
+                }
+                notes += "${mf.name}: 端末にあるファイルの大きさが配布元と違うので、取り直します"
+            }
             File(target.path + ".size").delete()
             if (target.exists() && !target.delete()) error("取得途中のファイルを削除できません")
             val req = DownloadManager.Request(Uri.parse(mf.url))
@@ -80,7 +102,36 @@ class ModelManager(private val context: Context) {
             if (wifiOnly) req.setAllowedNetworkTypes(DownloadManager.Request.NETWORK_WIFI)
             dm.enqueue(req)
         }
+        notes
     }
+
+    /**
+     * 配布元のファイルの大きさ。中身は取らず HEAD だけ送る。
+     * Hugging Face は転送先へ移す前の返事に X-Linked-Size を付けるので、あればそれを使う。分からなければ null。
+     */
+    private fun remoteLength(url: String): Long? = runCatching {
+        var u = URL(url)
+        repeat(6) {
+            val c = (u.openConnection() as HttpURLConnection).apply {
+                requestMethod = "HEAD"
+                instanceFollowRedirects = false
+                connectTimeout = 10_000
+                readTimeout = 10_000
+            }
+            try {
+                val code = c.responseCode
+                c.getHeaderField("X-Linked-Size")?.toLongOrNull()?.takeIf { it > 0 }?.let { return it }
+                when (code) {
+                    in 300..399 -> u = URL(u, c.getHeaderField("Location") ?: return null)
+                    in 200..299 -> return c.contentLengthLong.takeIf { it > 0 }
+                    else -> return null
+                }
+            } finally {
+                c.disconnect()
+            }
+        }
+        null
+    }.getOrNull()
 
     fun progress(spec: ModelSpec): Float? {
         val rows = runCatching { downloads(spec) }.getOrNull()?.values ?: return null
