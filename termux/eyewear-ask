@@ -1,0 +1,68 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# Eyewear Companion から呼ばれる受け口。
+#   eyewear-ask <claude|codex|gemini> <依頼文> <new|continue>
+# 公式CLI（それぞれのサブスクでログイン済み）を非対話で一回だけ動かし、返事を標準出力に出す。
+#
+# CLI は Termux に直接入れても、proot-distro の Debian に入れてもよい。
+# 直接見つからなければ Debian 側で探す。Debian 名は EYEWEAR_DISTRO で変えられる。
+set -u
+
+agent="${1:-}"; prompt="${2:-}"; mode="${3:-continue}"
+work="${EYEWEAR_WORK:-$HOME/eyewear}"
+distro="${EYEWEAR_DISTRO:-debian}"
+mkdir -p "$work"
+
+if [ -z "$agent" ] || [ -z "$prompt" ]; then
+  echo "使い方: eyewear-ask <claude|codex|gemini> <依頼文> <new|continue>" >&2
+  exit 2
+fi
+
+# 引数をそのまま渡して実行する。Termux に無ければ Debian の中で実行する。
+run() {
+  if command -v "$1" >/dev/null 2>&1; then
+    (cd "$work" && "$@")
+  elif command -v proot-distro >/dev/null 2>&1; then
+    proot-distro login "$distro" --shared-tmp -- \
+      env EYEWEAR_WORK="/root/eyewear" bash -lc 'mkdir -p "$EYEWEAR_WORK" && cd "$EYEWEAR_WORK" && exec "$@"' bash "$@"
+  else
+    echo "$1 が見つかりません（Termux にも proot-distro にもありません）" >&2
+    return 127
+  fi
+}
+
+case "$agent" in
+  claude)
+    if [ "$mode" = "new" ]; then
+      run claude -p "$prompt"
+    else
+      # 直前の会話を続ける。続ける会話がなければ新しく始める。
+      run claude -c -p "$prompt" || run claude -p "$prompt"
+    fi
+    ;;
+  codex|chatgpt)
+    out="$(mktemp "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/eyewear-codex.XXXXXX")"
+    # -o は最後の返事だけをファイルに書く。proot 経由だと別の場所になるので標準出力も拾う。
+    if [ "$mode" = "new" ]; then
+      log="$(run codex exec --skip-git-repo-check -o "$out" "$prompt" 2>&1)"; rc=$?
+    else
+      log="$(run codex exec --skip-git-repo-check resume --last "$prompt" 2>&1)"; rc=$?
+      if [ $rc -ne 0 ]; then
+        log="$(run codex exec --skip-git-repo-check -o "$out" "$prompt" 2>&1)"; rc=$?
+      fi
+    fi
+    if [ -s "$out" ]; then cat "$out"; else printf '%s\n' "$log"; fi
+    rm -f "$out"
+    exit $rc
+    ;;
+  gemini)
+    if [ "$mode" = "new" ]; then
+      run gemini -p "$prompt"
+    else
+      run gemini -r latest -p "$prompt" || run gemini -p "$prompt"
+    fi
+    ;;
+  *)
+    echo "知らない宛先です: $agent" >&2
+    exit 2
+    ;;
+esac

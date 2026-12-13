@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Eyewear Companion</string>
+    <string name="automation_label">Eyewear Companion の自動操作</string>
+    <string name="automation_description">声で頼んだ内容を ChatGPT・Claude・Gemini・Muse の公式アプリに入力して送信し、返事を読み取ってメガネで読み上げます。対象の4アプリの画面だけを扱います。</string>
+    <string name="tile_label">エージェントに話す</string>
+</resources>
