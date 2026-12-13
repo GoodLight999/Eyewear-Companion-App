@@ -8,6 +8,9 @@ import java.net.HttpURLConnection
 import java.net.URL
 import io.github.goodlight999.eyewear.core.DownloadState
 import io.github.goodlight999.eyewear.core.handPlacedMatches
+import io.github.goodlight999.eyewear.core.localFileReady
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -56,10 +59,11 @@ class ModelManager(private val context: Context) {
         val length = target.length()
         // 完了確認後はシステムのダウンロード履歴が消えても使えるようにする。
         val marker = File(target.path + ".size")
-        if (row == null) return length > 0 && marker.isFile && marker.readText().toLongOrNull() == length
-        if (!row.complete(length)) return false
-        if (!marker.isFile || marker.readText() != length.toString()) marker.writeText(length.toString())
-        return true
+        val ok = localFileReady(length, row, if (marker.isFile) marker.readText().toLongOrNull() else null)
+        if (ok && row != null && row.complete(length) && (!marker.isFile || marker.readText() != length.toString())) {
+            marker.writeText(length.toString())
+        }
+        return ok
     }
 
     fun isReady(spec: ModelSpec): Boolean = runCatching {
@@ -72,37 +76,40 @@ class ModelManager(private val context: Context) {
 
     /** 取得を始める。戻り値は記録に残す一言（手で置いたファイルを確かめた結果など）。 */
     suspend fun download(spec: ModelSpec, wifiOnly: Boolean): List<String> = withContext(Dispatchers.IO) {
-        val notes = ArrayList<String>()
-        val rows = downloads(spec)
-        for (mf in spec.files) {
-            val target = file(spec, mf.name)
-            val row = rows[target.absolutePath]
-            if (row?.active == true || ready(target, row)) continue
-            if (target.isFile && target.length() > 0) {
-                val remote = remoteLength(mf.url)
-                if (handPlacedMatches(target.length(), remote)) {
-                    File(target.path + ".size").writeText(target.length().toString())
-                    notes += "${mf.name}: 端末にあるファイルの大きさが配布元と一致したので、そのまま使います"
-                    continue
+        gate.withLock {
+            // 続けて押されても、前の確認と取得の登録が終わってから今の状況を読み直す（同じファイルを二重に取らない）。
+            val notes = ArrayList<String>()
+            val rows = downloads(spec)
+            for (mf in spec.files) {
+                val target = file(spec, mf.name)
+                val row = rows[target.absolutePath]
+                if (row?.active == true || ready(target, row)) continue
+                if (target.isFile && target.length() > 0) {
+                    val remote = remoteLength(mf.url)
+                    if (handPlacedMatches(target.length(), remote)) {
+                        File(target.path + ".size").writeText(target.length().toString())
+                        notes += "${mf.name}: 端末にあるファイルの大きさが配布元と一致したので、そのまま使います"
+                        continue
+                    }
+                    if (remote == null) {
+                        notes += "${mf.name}: 端末にあるファイルを配布元と比べられなかったので、消さずに残しました。通信できるときにもう一度押してください"
+                        continue
+                    }
+                    notes += "${mf.name}: 端末にあるファイルの大きさが配布元と違うので、取り直します"
                 }
-                if (remote == null) {
-                    notes += "${mf.name}: 端末にあるファイルを配布元と比べられなかったので、消さずに残しました。通信できるときにもう一度押してください"
-                    continue
-                }
-                notes += "${mf.name}: 端末にあるファイルの大きさが配布元と違うので、取り直します"
+                File(target.path + ".size").delete()
+                if (target.exists() && !target.delete()) error("取得途中のファイルを削除できません")
+                val req = DownloadManager.Request(Uri.parse(mf.url))
+                    .setTitle("${spec.label}: ${mf.name}")
+                    .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
+                    .setDestinationUri(Uri.fromFile(target))
+                    .setAllowedOverMetered(!wifiOnly)
+                    .setAllowedOverRoaming(false)
+                if (wifiOnly) req.setAllowedNetworkTypes(DownloadManager.Request.NETWORK_WIFI)
+                dm.enqueue(req)
             }
-            File(target.path + ".size").delete()
-            if (target.exists() && !target.delete()) error("取得途中のファイルを削除できません")
-            val req = DownloadManager.Request(Uri.parse(mf.url))
-                .setTitle("${spec.label}: ${mf.name}")
-                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
-                .setDestinationUri(Uri.fromFile(target))
-                .setAllowedOverMetered(!wifiOnly)
-                .setAllowedOverRoaming(false)
-            if (wifiOnly) req.setAllowedNetworkTypes(DownloadManager.Request.NETWORK_WIFI)
-            dm.enqueue(req)
+            notes
         }
-        notes
     }
 
     /**
@@ -146,4 +153,9 @@ class ModelManager(private val context: Context) {
     }
 
     fun usedBytes(spec: ModelSpec): Long = dir(spec).listFiles()?.sumOf { it.length() } ?: 0L
+
+    private companion object {
+        /** 画面ごとに ModelManager を作っても、取得の確認と登録は一つずつ行う。 */
+        val gate = Mutex()
+    }
 }

@@ -50,4 +50,21 @@ class ReviewFixesTest {
         assertFalse(handPlacedMatches(550_123L, null))
         assertFalse(handPlacedMatches(0L, 0L))
     }
+
+    @Test fun handPlacedFileOverFailedRecordIsUsable() {
+        val failed = DownloadState(7, active = false, successful = false, bytes = 1000, total = 550_123)
+        val running = DownloadState(8, active = true, successful = false, bytes = 1000, total = 550_123)
+        val done = DownloadState(9, active = false, successful = true, bytes = 550_123, total = 550_123)
+        // 失敗した記録が残っていても、大きさを確かめた印と一致すれば使う
+        assertTrue(localFileReady(550_123, failed, 550_123))
+        assertFalse(localFileReady(550_123, failed, null))
+        assertFalse(localFileReady(550_123, failed, 550_000))
+        // 取得中は使わない
+        assertFalse(localFileReady(550_123, running, 550_123))
+        // 完了した記録はそれだけで使う。記録がなければ印だけで判定
+        assertTrue(localFileReady(550_123, done, null))
+        assertTrue(localFileReady(550_123, null, 550_123))
+        assertFalse(localFileReady(550_123, null, null))
+        assertFalse(localFileReady(0, null, 0))
+    }
 }

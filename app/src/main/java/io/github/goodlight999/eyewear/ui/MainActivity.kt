@@ -283,6 +283,7 @@ internal fun Section(title: String) {
 @Composable
 internal fun ModelRow(models: ModelManager, spec: ModelSpec, tick: Int) {
     val scope = rememberCoroutineScope()
+    var checking by remember { mutableStateOf(false) }
     val ready = models.isReady(spec).also { tick }
     val progress = models.progress(spec).also { tick }
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
@@ -297,13 +298,15 @@ internal fun ModelRow(models: ModelManager, spec: ModelSpec, tick: Int) {
             when {
                 progress != null -> Text("${(progress * 100).toInt()}%")
                 ready -> TextButton(onClick = { models.delete(spec) }) { Text("消す") }
-                else -> TextButton(onClick = {
+                else -> TextButton(enabled = !checking, onClick = {
+                    checking = true
                     scope.launch {
                         runCatching { models.download(spec, wifiOnly = true) }
                             .onSuccess { notes -> notes.forEach { AppState.add("モデル", it) } }
                             .onFailure { AppState.add("取得失敗", it.message.orEmpty()) }
+                        checking = false
                     }
-                }) { Text("取得") }
+                }) { Text(if (checking) "確認中" else "取得") }
             }
         }
         if (progress != null) LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
