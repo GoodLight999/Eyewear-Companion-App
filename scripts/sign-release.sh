@@ -21,7 +21,7 @@ if [[ "$fingerprint" != "$expected" ]]; then
 fi
 signer=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
 "$signer" sign --ks "$tmp/key.p12" --ks-type PKCS12 --ks-key-alias eyewear \
-  --ks-pass "file:$tmp/password" --key-pass "file:$tmp/password" \
+  --ks-pass "file:$tmp/password" \
   --out "$tmp/release.apk" "$input"
 "$signer" verify --verbose --print-certs "$tmp/release.apk" | tee "$tmp/check"
 grep -E "certificate SHA-256 digest: $expected$" "$tmp/check"
