@@ -7,3 +7,7 @@ local.properties
 .externalNativeBuild/
 app/libs/*.aar
 captures/
+*.p12
+*.jks
+*.keystore
+EYEWEAR_SIGNING.txt

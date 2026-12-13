@@ -2,8 +2,12 @@ name: build
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   apk:
@@ -30,6 +34,9 @@ jobs:
           curl -fsSL -o app/libs/sherpa-onnx-2.0.4.aar \
             https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-2.0.4.aar
 
+      - name: CLI の回帰テスト
+        run: bash termux/test-eyewear-ask.sh
+
       - name: 共通部分のテスト
         run: ./gradlew --no-daemon :core:test
 
@@ -40,13 +47,22 @@ jobs:
         run: |
           for f in app/build/outputs/apk/*/*.apk; do
             echo "$f"; unzip -l "$f" | grep -E '\.so$'
-            unzip -l "$f" | grep -q libeyewear_llama.so
-            unzip -l "$f" | grep -q libsherpa-onnx-jni.so
+            unzip -l "$f" | grep libeyewear_llama.so
+            unzip -l "$f" | grep libsherpa-onnx-jni.so
           done
 
+      - name: テスト用の鍵で署名と誤配布の防止を検証
+        run: bash scripts/test-signing.sh
+
+      - name: 配布用 APK の署名と検証
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          EYEWEAR_SIGNING: ${{ secrets.EYEWEAR_SIGNING }}
+        run: bash scripts/sign-release.sh
+
       - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:
           name: eyewear-companion-apk
-          path: |
-            app/build/outputs/apk/debug/*.apk
-            app/build/outputs/apk/release/*.apk
+          path: dist/Eyewear-Companion.apk
+          if-no-files-found: error

@@ -12,7 +12,7 @@ android {
         applicationId = "io.github.goodlight999.eyewear"
         minSdk = 31
         targetSdk = 35
-        versionCode = 1
+        versionCode = providers.environmentVariable("GITHUB_RUN_NUMBER").orNull?.toInt()?.plus(1) ?: 1
         versionName = "0.1.0"
         ndk {
             // HONOR 400 Pro（Snapdragon 8 Gen 3）向け。64bit Arm のみ。
@@ -27,10 +27,12 @@ android {
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+        }
         release {
+            // 配布用の署名はビルド後に apksigner で行う。
             isMinifyEnabled = false
-            // 個人用の配布なので debug 鍵で署名（Play には出さない）
-            signingConfig = signingConfigs.getByName("debug")
         }
     }
 

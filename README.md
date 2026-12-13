@@ -35,7 +35,7 @@
 
 ## 入れ方
 
-1. [Actions](../../actions) の最新の成功した実行から `eyewear-companion-apk` を取り、APK を入れる（release も debug の鍵で署名してあります）。
+1. [Actions](../../actions) の main で成功したビルドから eyewear-companion-apk を取得し、Eyewear-Companion.apk を開きます。更新時は旧版をアンインストールせず、そのままインストールします。
 2. アプリを開き、「準備」の項目を上から順に許可する。
 3. 「モデル」で必要なものを取る（Wi-Fi のときだけ取ります）。最低限は Silero VAD・Cohere Nano・PLaMo 0.8B。エージェントの書き起こしを高精度にするなら Cohere 2B も。
 
@@ -126,3 +126,11 @@
 `./gradlew :core:test` で、端末のいらない部分（呼びかけの振り分け、翻訳の指示文、メガネの制御形式など）のテストが走ります。GitHub Actions でも毎回このテストのあとに APK を作ります。
 
 Android SDK と NDK があれば `./gradlew :app:assembleDebug`。sherpa-onnx の AAR は先に `app/libs/` へ置きます（取り方は `.github/workflows/build.yml`）。
+
+## 配布用の署名
+
+初回の固定署名版の証明書 SHA-256 は 137bd21dc44016810e022e3ea969bf7ca25bbc0e29338ad63276e47983ba25a2 です。旧ビルドの debug 署名版とは互換性がありません。
+
+管理者は一度だけ [Actions secrets](../../settings/secrets/actions/new) に EYEWEAR_SIGNING を登録します。値には同名のバックアップファイルの全文（1行目がパスワード、2行目が PKCS12 の Base64）を貼り付けます。バックアップには秘密鍵が含まれます。パスワード管理アプリなどで保管し、Git には登録しないでください。
+
+main の push または手動実行で署名します。秘密情報の欠落、証明書の不一致、署名検証の失敗時は配布を中止します。PR ではテストとビルドだけを実施します。デバッグ版は別アプリです。
