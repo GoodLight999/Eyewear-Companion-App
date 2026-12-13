@@ -45,7 +45,7 @@ case "$agent" in
     if [ "$mode" = "new" ]; then
       log="$(run codex exec --skip-git-repo-check -o "$out" "$prompt" 2>&1)"; rc=$?
     else
-      log="$(run codex exec --skip-git-repo-check resume --last "$prompt" 2>&1)"; rc=$?
+      log="$(run codex exec --skip-git-repo-check -o "$out" resume --last "$prompt" 2>&1)"; rc=$?
       if [ $rc -ne 0 ]; then
         log="$(run codex exec --skip-git-repo-check -o "$out" "$prompt" 2>&1)"; rc=$?
       fi

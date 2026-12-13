@@ -33,4 +33,22 @@ object AppState {
     }
 
     fun clear() { _log.value = emptyList() }
+
+    /**
+     * 入力テスト中は、メガネや Bluetooth から届いた呼び出しを記録するだけで、エージェントは起こさない。
+     * 診断画面を開いているあいだだけ true にする（保存はしない）。
+     */
+    private val _inputTest = MutableStateFlow(false)
+    val inputTest: StateFlow<Boolean> = _inputTest
+    fun setInputTest(on: Boolean) { _inputTest.value = on; lastInputAt = 0L }
+
+    @Volatile private var lastInputAt = 0L
+
+    /** 入力テスト中の呼び出しを1件記録する。前回からの間隔も書く。 */
+    fun recordInput(source: String, detail: String) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val gap = if (lastInputAt == 0L) "" else "（前回から %.1f 秒）".format((now - lastInputAt) / 1000.0)
+        lastInputAt = now
+        add("入力", "$source: $detail$gap")
+    }
 }

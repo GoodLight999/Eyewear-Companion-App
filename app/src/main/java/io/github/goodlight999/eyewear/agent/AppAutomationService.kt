@@ -132,6 +132,31 @@ class AppAutomationService : AccessibilityService() {
         else AutomationResult.Failed("返事を読み取れませんでした")
     }
 
+    /**
+     * 今いちばん前にある画面の部品の並びを文字にする（診断用。端末の中にだけ保存する）。
+     * 公式アプリの画面が変わって自動操作が効かなくなったとき、どこを直すかを見るため。
+     */
+    fun dumpActiveWindow(): String {
+        val root = rootInActiveWindow ?: return "前面の画面を読めませんでした"
+        val sb = StringBuilder("package: ${root.packageName}\n")
+        val rect = android.graphics.Rect()
+        fun visit(n: AccessibilityNodeInfo, depth: Int) {
+            n.getBoundsInScreen(rect)
+            sb.append("  ".repeat(depth))
+                .append(n.className?.toString()?.substringAfterLast('.') ?: "?")
+            n.viewIdResourceName?.let { sb.append(" id=").append(it) }
+            n.text?.let { sb.append(" text=\"").append(it.toString().take(80).replace("\n", " ")).append('"') }
+            n.contentDescription?.let { sb.append(" desc=\"").append(it.toString().take(80)).append('"') }
+            if (n.isClickable) sb.append(" [押せる]")
+            if (n.isEditable) sb.append(" [入力欄]")
+            if (!n.isVisibleToUser) sb.append(" [見えない]")
+            sb.append(" ").append(rect.toShortString()).append('\n')
+            for (i in 0 until n.childCount) n.getChild(i)?.let { visit(it, depth + 1) }
+        }
+        visit(root, 0)
+        return sb.toString()
+    }
+
     private fun root(app: AgentApp): AccessibilityNodeInfo? {
         rootInActiveWindow?.let { if (it.packageName == app.packageName) return it }
         return windows.firstNotNullOfOrNull { w ->

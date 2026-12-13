@@ -1,0 +1,226 @@
+package io.github.goodlight999.eyewear.core
+
+/**
+ * Huawei のイヤホン・メガネが Bluetooth の SPP（RFCOMM）で話す制御の約束事（通称 MBB）。
+ *
+ * 枠の形: 5A | 長さ u16 BE | 00 | サービス | コマンド | TLV... | CRC16 u16 BE
+ * - 長さは 00 からTLVの終わりまでのバイト数（= 1 + 2 + TLVの合計）
+ * - CRC は CRC-16/XMODEM（多項式 1021、初期値 0、反転なし）を先頭の 5A から TLV の終わりまでにかける
+ * - TLV は 型 u8 | 長さ u8 | 値
+ *
+ * 出典は公開の解析（PairFree の docs/huawei/PROTOCOL.md と test_vectors.json、OpenFreebuds、HuaweiPods）。
+ * 初代 HUAWEI Eyewear（EVI-CG010）での実機確認はまだ。
+ */
+class MbbTlv(val tag: Int, val value: ByteArray = ByteArray(0)) {
+    val scalar: Int? get() = if (value.size == 1) value[0].toInt() and 0xff else null
+    override fun toString(): String = "$tag:${value.toHex()}"
+}
+
+class MbbPacket(val service: Int, val command: Int, val tlvs: List<MbbTlv>) {
+    val op: Int get() = (service shl 8) or command
+    fun field(tag: Int): ByteArray? = tlvs.firstOrNull { it.tag == tag }?.value
+    fun scalar(tag: Int): Int? = tlvs.firstOrNull { it.tag == tag }?.scalar
+
+    fun encode(): ByteArray {
+        val body = ArrayList<Byte>()
+        body += 0
+        body += service.toByte()
+        body += command.toByte()
+        for (t in tlvs) {
+            require(t.tag in 0..255 && t.value.size <= 255) { "TLV が大きすぎます" }
+            body += t.tag.toByte()
+            body += t.value.size.toByte()
+            for (b in t.value) body += b
+        }
+        val out = ByteArray(3 + body.size + 2)
+        out[0] = 0x5A
+        out[1] = (body.size shr 8).toByte()
+        out[2] = body.size.toByte()
+        for (i in body.indices) out[3 + i] = body[i]
+        val crc = Mbb.crc16(out, 0, 3 + body.size)
+        out[out.size - 2] = (crc shr 8).toByte()
+        out[out.size - 1] = crc.toByte()
+        return out
+    }
+
+    override fun toString(): String = "%02X %02X %s".format(service, command, tlvs.joinToString(" "))
+
+    companion object {
+        fun read(op: Int, vararg tags: Int) = MbbPacket(op shr 8, op and 0xff, tags.map { MbbTlv(it) })
+        fun write(op: Int, vararg fields: Pair<Int, Int>) =
+            MbbPacket(op shr 8, op and 0xff, fields.map { (t, v) -> MbbTlv(t, byteArrayOf(v.toByte())) })
+    }
+}
+
+object Mbb {
+    const val SPP_UUID = "00001101-0000-1000-8000-00805F9B34FB"
+    const val MAX_BODY = 4096
+
+    // 使うコマンド（サービス << 8 | コマンド）
+    const val VERSION = 0x0107
+    const val BATTERY = 0x0108
+    const val BATTERY_NOTIFY = 0x0127
+    const val DOUBLE_TAP_SET = 0x011F
+    const val DOUBLE_TAP_READ = 0x0120
+    const val GREETING_SET = 0x2B0E
+    const val GREETING_READ = 0x2B0F
+    const val WEAR_SET = 0x2B10
+    const val WEAR_READ = 0x2B11
+    const val HOLD_SET = 0x2B16
+    const val HOLD_READ = 0x2B17
+    const val SWIPE_SET = 0x2B1E
+    const val SWIPE_READ = 0x2B1F
+
+    /** 決して送らないもの（工場出荷、接続の正当性、更新サービス 09、ログサービス 0A）。 */
+    private val NEVER_OPS = setOf(0x010D, 0x0113)
+    private val NEVER_SERVICES = setOf(0x09, 0x0A)
+
+    fun allowed(p: MbbPacket): Boolean = p.op !in NEVER_OPS && p.service !in NEVER_SERVICES
+
+    fun crc16(data: ByteArray, from: Int = 0, to: Int = data.size): Int {
+        var crc = 0
+        for (i in from until to) {
+            crc = crc xor ((data[i].toInt() and 0xff) shl 8)
+            repeat(8) {
+                crc = if (crc and 0x8000 != 0) (crc shl 1) xor 0x1021 else crc shl 1
+                crc = crc and 0xffff
+            }
+        }
+        return crc
+    }
+
+    /** 枠ひとつを読む。形が崩れていれば null。 */
+    fun decode(frame: ByteArray): MbbPacket? {
+        if (frame.size < 8 || frame[0] != 0x5A.toByte()) return null
+        val len = ((frame[1].toInt() and 0xff) shl 8) or (frame[2].toInt() and 0xff)
+        if (len < 3 || frame.size != len + 5) return null
+        val crc = ((frame[frame.size - 2].toInt() and 0xff) shl 8) or (frame[frame.size - 1].toInt() and 0xff)
+        if (crc16(frame, 0, frame.size - 2) != crc) return null
+        if (frame[3] != 0.toByte()) return null
+        val service = frame[4].toInt() and 0xff
+        val command = frame[5].toInt() and 0xff
+        val tlvs = ArrayList<MbbTlv>()
+        var i = 6
+        val end = frame.size - 2
+        while (i < end) {
+            if (i + 2 > end) return null
+            val tag = frame[i].toInt() and 0xff
+            val n = frame[i + 1].toInt() and 0xff
+            if (i + 2 + n > end) return null
+            tlvs += MbbTlv(tag, frame.copyOfRange(i + 2, i + 2 + n))
+            i += 2 + n
+        }
+        return MbbPacket(service, command, tlvs)
+    }
+}
+
+/** 流れてくるバイト列を枠に切り分ける。途中で切れた枠は次の入力とつなぐ。壊れた枠は捨てて 5A を探し直す。 */
+class MbbStream {
+    private var buf = ByteArray(0)
+    var dropped = 0
+        private set
+
+    fun feed(bytes: ByteArray, n: Int = bytes.size): List<MbbPacket> {
+        buf += bytes.copyOf(n)
+        val out = ArrayList<MbbPacket>()
+        while (true) {
+            val start = buf.indexOf(0x5A.toByte())
+            if (start < 0) { dropped += buf.size; buf = ByteArray(0); break }
+            if (start > 0) { dropped += start; buf = buf.copyOfRange(start, buf.size) }
+            if (buf.size < 3) break
+            val len = ((buf[1].toInt() and 0xff) shl 8) or (buf[2].toInt() and 0xff)
+            if (len < 3 || len > Mbb.MAX_BODY) { dropped += 1; buf = buf.copyOfRange(1, buf.size); continue }
+            if (buf.size < len + 5) break
+            val frame = buf.copyOfRange(0, len + 5)
+            val p = Mbb.decode(frame)
+            if (p == null) { dropped += 1; buf = buf.copyOfRange(1, buf.size); continue }
+            out += p
+            buf = buf.copyOfRange(len + 5, buf.size)
+        }
+        return out
+    }
+}
+
+/** 電池の返事（01 08 と知らせの 01 27）。tag1 = 全体（最小）、tag2 = 左・右・充電部、tag3 = 充電中かどうか。 */
+data class MbbBattery(val global: Int?, val left: Int?, val right: Int?, val case: Int?, val charging: List<Boolean>) {
+    companion object {
+        private fun pct(b: Byte?): Int? = b?.toInt()?.and(0xff)?.takeIf { it in 0..100 }
+
+        fun of(p: MbbPacket): MbbBattery? {
+            if (p.op != Mbb.BATTERY && p.op != Mbb.BATTERY_NOTIFY) return null
+            val g = p.field(1)?.firstOrNull()
+            val parts = p.field(2)
+            val ch = p.field(3)?.map { it.toInt() == 1 }.orEmpty()
+            if (g == null && parts == null) return null
+            return MbbBattery(pct(g), pct(parts?.getOrNull(0)), pct(parts?.getOrNull(1)), pct(parts?.getOrNull(2)), ch)
+        }
+    }
+}
+
+/**
+ * どの型のメガネとして話すか。初代 HUAWEI Eyewear（EVI-CG010）は HuaweiPods が「Evian、型番の識別 000139」として扱い、
+ * PairFree が HUAWEI Audio Connect の製品ファイルから「HUAWEI Eyewear (2022)」として読んだものと同じ ID なので、既定は EVIAN。
+ * 実機で返事がおかしければ、GENTLE_MONSTER（AI Life の古い型、ZC01）に切り替えて試せる。
+ */
+enum class EyewearProfile(val label: String, val doubleTapReadTags: IntArray) {
+    EVIAN("初代 HUAWEI Eyewear（Audio Connect の型）", intArrayOf(1, 2)),
+    GENTLE_MONSTER("Gentle Monster 型（AI Life の古い型）", intArrayOf(3)),
+}
+
+/** ダブルタップに割り当てられる動作。値は公開解析のもの。 */
+enum class TapAction(val wire: Int, val label: String) {
+    ASSISTANT(0, "音声アシスタント"),
+    PLAY_PAUSE(1, "再生・一時停止"),
+    NONE(0xFF, "なし");
+
+    companion object { fun of(v: Int?): TapAction? = entries.firstOrNull { it.wire == v } }
+}
+
+enum class SwipeAction(val wire: Int, val label: String) {
+    VOLUME(0, "音量"),
+    TRACK(1, "曲送り"),
+    NONE(0xFF, "なし");
+
+    companion object { fun of(v: Int?): SwipeAction? = entries.firstOrNull { it.wire == v } }
+}
+
+enum class Side(val tag: Int, val label: String) { LEFT(1, "左"), RIGHT(2, "右") }
+
+/** メガネに送る枠を作る。書き込みは1か所ずつ（片側だけの TLV）で、決まった値しか作らない。 */
+object EyewearCommands {
+    fun batteryRead() = MbbPacket.read(Mbb.BATTERY, 1, 2, 3)
+    /** tag7 = ソフトの版、tag10 = 型番の文字列（末尾6文字が識別 ID）。 */
+    fun versionRead() = MbbPacket.read(Mbb.VERSION, 7, 10)
+    fun doubleTapRead(profile: EyewearProfile) = MbbPacket.read(Mbb.DOUBLE_TAP_READ, *profile.doubleTapReadTags)
+    fun doubleTapWrite(side: Side, action: TapAction) = MbbPacket.write(Mbb.DOUBLE_TAP_SET, side.tag to action.wire)
+    /** 通話中のダブルタップで出る（tag4: 0 = 出る、FF = なし）。Audio Connect の型だけ。 */
+    fun callDoubleTapWrite(answer: Boolean) = MbbPacket.write(Mbb.DOUBLE_TAP_SET, 4 to if (answer) 0 else 0xFF)
+    fun swipeRead() = MbbPacket.read(Mbb.SWIPE_READ, 1, 2)
+    fun swipeWrite(side: Side, action: SwipeAction) = MbbPacket.write(Mbb.SWIPE_SET, side.tag to action.wire)
+    fun wearRead() = MbbPacket.read(Mbb.WEAR_READ, 1)
+    fun wearWrite(on: Boolean) = MbbPacket.write(Mbb.WEAR_SET, 1 to if (on) 1 else 0)
+    fun holdRead() = MbbPacket.read(Mbb.HOLD_READ, 1, 2)
+    /** 長押しで着信を断る（tag4: 0 = 断る、FF = なし）。 */
+    fun holdRejectWrite(on: Boolean) = MbbPacket.write(Mbb.HOLD_SET, 4 to if (on) 0 else 0xFF)
+    fun greetingRead() = MbbPacket.read(Mbb.GREETING_READ, 1)
+
+    /** 型番の文字列（01 07 の tag10）の末尾6文字。初代は 000139 のはず。 */
+    fun modelId(p: MbbPacket): String? {
+        if (p.op != Mbb.VERSION) return null
+        val s = p.field(10)?.decodeToString()?.trim { it <= ' ' || it == '\u0000' } ?: return null
+        return if (s.length >= 6) s.takeLast(6) else null
+    }
+
+    fun softwareVersion(p: MbbPacket): String? =
+        if (p.op == Mbb.VERSION) p.field(7)?.decodeToString()?.trim { it <= ' ' || it == '\u0000' } else null
+
+    const val FIRST_GEN_MODEL_ID = "000139"
+}
+
+fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
+
+fun String.hexToBytes(): ByteArray {
+    val s = filter { !it.isWhitespace() }
+    require(s.length % 2 == 0)
+    return ByteArray(s.length / 2) { s.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+}

@@ -3,6 +3,7 @@ package io.github.goodlight999.eyewear
 import android.content.Context
 import android.content.SharedPreferences
 import io.github.goodlight999.eyewear.core.AgentTarget
+import io.github.goodlight999.eyewear.core.EyewearProfile
 import io.github.goodlight999.eyewear.core.PlamoPrompt
 
 /** 声を拾うマイク。GLASSES はメガネのマイク（Bluetooth の通話用経路を一時的に開く）。 */
@@ -17,6 +18,26 @@ enum class AgentRoute(val label: String) {
     AUTOMATE("公式アプリを自動操作"),
     CLI("Termux の公式CLI"),
     HANDOFF("公式アプリに渡すだけ"),
+}
+
+/**
+ * メガネのマイクの開き方。
+ * VOICE_RECOGNITION: Bluetooth の「音声認識モード」（BluetoothHeadset.startVoiceRecognition）。メガネのダブルタップに応える正式な返事でもある
+ * COMMUNICATION: 通話用経路を直接選ぶ（AudioManager.setCommunicationDevice）
+ * AUTO: 音声認識モードを試し、だめなら通話用経路
+ */
+enum class GlassesMicMethod(val label: String) {
+    AUTO("自動（音声認識モード → 通話経路）"),
+    VOICE_RECOGNITION("音声認識モードだけ"),
+    COMMUNICATION("通話経路だけ"),
+}
+
+/** メガネの制御（SPP）でつなぐ先。AUTO は SDP で探し、だめなら 1番、16番の順に試す。 */
+enum class SppChannel(val label: String) {
+    AUTO("自動（SDP → 1 → 16）"),
+    SDP("SDP で探す"),
+    CH1("1番に直接"),
+    CH16("16番に直接"),
 }
 
 class Settings(context: Context) {
@@ -128,6 +149,41 @@ class Settings(context: Context) {
     var mediaButtonForAgent: Boolean
         get() = p.getBoolean("mediaButtonForAgent", false)
         set(v) = p.edit().putBoolean("mediaButtonForAgent", v).apply()
+
+    /** ロック画面のままでもメガネのダブルタップを受け付けるか */
+    var showWhenLocked: Boolean
+        get() = p.getBoolean("showWhenLocked", true)
+        set(v) = p.edit().putBoolean("showWhenLocked", v).apply()
+
+    var glassesMicMethod: GlassesMicMethod
+        get() = runCatching { GlassesMicMethod.valueOf(p.getString("glassesMicMethod", "AUTO")!!) }.getOrDefault(GlassesMicMethod.AUTO)
+        set(v) = p.edit().putString("glassesMicMethod", v.name).apply()
+
+    /**
+     * スマホのマイクで聞くときも、メガネのダブルタップ（音声アシスタント）にすぐ応えるか。
+     * Android は応えがないと5秒間つぎの呼び出しを受け付けない。応えると通話用経路が一瞬開く。
+     */
+    var ackHeadsetWithPhoneMic: Boolean
+        get() = p.getBoolean("ackHeadsetWithPhoneMic", false)
+        set(v) = p.edit().putBoolean("ackHeadsetWithPhoneMic", v).apply()
+
+    /** メガネの Bluetooth アドレス。空ならペアリング済みの中から名前に Eyewear を含むものを使う */
+    var glassesAddress: String
+        get() = p.getString("glassesAddress", "")!!
+        set(v) = p.edit().putString("glassesAddress", v).apply()
+
+    var glassesProfile: EyewearProfile
+        get() = runCatching { EyewearProfile.valueOf(p.getString("glassesProfile", "EVIAN")!!) }.getOrDefault(EyewearProfile.EVIAN)
+        set(v) = p.edit().putString("glassesProfile", v.name).apply()
+
+    var sppChannel: SppChannel
+        get() = runCatching { SppChannel.valueOf(p.getString("sppChannel", "AUTO")!!) }.getOrDefault(SppChannel.AUTO)
+        set(v) = p.edit().putString("sppChannel", v.name).apply()
+
+    /** メガネの返事を待つミリ秒（1回の問い合わせごと） */
+    var glassesReplyMs: Int
+        get() = p.getInt("glassesReplyMs", 800)
+        set(v) = p.edit().putInt("glassesReplyMs", v).apply()
 
     fun glossaryEntries(): List<PlamoPrompt.GlossaryEntry> =
         glossary.lines().mapNotNull { line ->

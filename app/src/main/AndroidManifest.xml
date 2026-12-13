@@ -21,6 +21,13 @@
         <package android:name="com.anthropic.claude" />
         <package android:name="com.google.android.apps.bard" />
         <package android:name="com.facebook.aura" />
+        <!-- 診断画面で、音声コマンドの受け先を調べるため -->
+        <intent>
+            <action android:name="android.intent.action.VOICE_COMMAND" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.ASSIST" />
+        </intent>
         <intent>
             <action android:name="android.intent.action.SEND" />
             <data android:mimeType="text/plain" />
@@ -47,6 +54,11 @@
         </activity>
 
         <!-- メガネのダブルタップ（音声アシスタント）や Bluetooth の音声コマンドで呼ばれる入口 -->
+        <activity
+            android:name=".ui.DiagnosticsActivity"
+            android:exported="false"
+            android:label="診断" />
+
         <activity
             android:name=".ui.AssistActivity"
             android:excludeFromRecents="true"

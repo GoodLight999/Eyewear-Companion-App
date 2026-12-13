@@ -23,6 +23,7 @@ import io.github.goodlight999.eyewear.agent.AgentDispatcher
 import io.github.goodlight999.eyewear.asr.CohereAsr
 import io.github.goodlight999.eyewear.asr.SpeechSegmenter
 import io.github.goodlight999.eyewear.audio.AudioCapture
+import io.github.goodlight999.eyewear.bt.HeadsetLink
 import io.github.goodlight999.eyewear.core.AgentRouter
 import io.github.goodlight999.eyewear.core.Languages
 import io.github.goodlight999.eyewear.core.RoutedCommand
@@ -64,6 +65,7 @@ class CompanionService : LifecycleService() {
     private lateinit var speaker: Speaker
     private lateinit var dispatcher: AgentDispatcher
     private val router = AgentRouter()
+    private lateinit var headset: HeadsetLink
     private var session: MediaSessionCompat? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
@@ -89,6 +91,7 @@ class CompanionService : LifecycleService() {
         models = ModelManager(this)
         speaker = Speaker(this)
         dispatcher = AgentDispatcher(this, settings)
+        headset = HeadsetLink(this)
         router.defaultTarget = settings.defaultTarget
         setupMediaSession()
         running = this
@@ -101,7 +104,7 @@ class CompanionService : LifecycleService() {
             ACTION_TRANSLATE_START -> startTranslation()
             ACTION_TRANSLATE_STOP -> stopTranslation()
             ACTION_TRANSLATE_TOGGLE -> if (translateJob == null) startTranslation() else stopTranslation()
-            ACTION_AGENT -> startAgent()
+            ACTION_AGENT -> startAgent(fromHeadset = intent.getBooleanExtra(EXTRA_FROM_HEADSET, false))
             ACTION_SEND_TEXT -> {
                 val text = intent.getStringExtra(EXTRA_TEXT).orEmpty()
                 scope.launch { dispatchText(text) }
@@ -118,6 +121,7 @@ class CompanionService : LifecycleService() {
         session?.release()
         speaker.release()
         translateAsr?.release(); agentAsr?.release(); translator?.release()
+        headset.release()
         running = null
         AppState.setMode(Mode.IDLE)
         super.onDestroy()
@@ -140,13 +144,16 @@ class CompanionService : LifecycleService() {
             if (!ok) { withContext(Dispatchers.Main) { stopTranslation() }; return@launch }
             val vadPath = models.file(ModelCatalog.VAD, "silero_vad.onnx").absolutePath
             val segmenter = SpeechSegmenter(vadPath, minSilenceSec = 0.5f, maxSpeechSec = CohereAsr.MAX_SECONDS)
-            val cap = AudioCapture(this@CompanionService)
+            val cap = AudioCapture(this@CompanionService, headset)
             translateCapture = cap
-            if (!cap.start(settings.translateMic)) {
+            if (!cap.start(settings.translateMic, settings.glassesMicMethod, settings.glassesAddress)) {
                 AppState.add("失敗", "マイクを開けませんでした")
                 segmenter.release()
                 withContext(Dispatchers.Main) { stopTranslation() }
                 return@launch
+            }
+            if (settings.translateMic == MicSource.GLASSES) {
+                AppState.add("マイク", if (cap.usingGlassesMic) "メガネ（${cap.methodUsed}）" else "メガネのマイクを開けず、スマホのマイクで聞いています")
             }
             AppState.setStatus("翻訳中: ${Languages.byPlamo(settings.sourceLang).label} → ${Languages.byPlamo(settings.targetLang).label}")
             startWorker()
@@ -233,7 +240,7 @@ class CompanionService : LifecycleService() {
 
     // ---------- エージェント ----------
 
-    private fun startAgent() {
+    private fun startAgent(fromHeadset: Boolean = false) {
         if (agentJob != null) {
             // 聞き取り中にもう一度呼ばれたら取りやめ
             agentJob?.cancel(); agentJob = null
@@ -251,10 +258,18 @@ class CompanionService : LifecycleService() {
                 speaker.stop()
                 AppState.setMode(Mode.AGENT_LISTENING)
 
-                val asr = ensureAgentAsr() ?: return@launch
-                speaker.beep()
-                AppState.setStatus("聞いています")
-                val samples = listenOnce(settings.agentMic)
+                // メガネからの呼び出しには5秒以内に応える必要があるので、モデルを読む前にマイクを開く
+                val cap = openAgentMic(settings.agentMic, fromHeadset) ?: return@launch
+                var loaded: CohereAsr? = null
+                val samples = try {
+                    loaded = ensureAgentAsr() ?: return@launch
+                    speaker.beep()
+                    AppState.setStatus("聞いています")
+                    listenOnce(cap)
+                } finally {
+                    cap.stop()
+                }
+                val asr = loaded ?: return@launch
                 speaker.beepDone()
                 if (samples.isEmpty()) { AppState.add("エージェント", "声が聞こえませんでした"); return@launch }
 
@@ -295,19 +310,30 @@ class CompanionService : LifecycleService() {
         }
     }
 
-    /** 1回分の発話を録る。話し終えて約1秒黙ったら終わり。最初の8秒に声がなければ空。 */
-    private suspend fun listenOnce(mic: MicSource): List<FloatArray> {
-        val cap = AudioCapture(this)
-        if (!cap.start(mic)) {
-            if (mic == MicSource.GLASSES) {
-                AppState.add("切替", "メガネのマイクを開けなかったので、スマホのマイクで聞きます")
-                if (!cap.start(MicSource.PHONE)) return emptyList()
-            } else return emptyList()
-        } else if (mic == MicSource.GLASSES && !cap.usingGlassesMic) {
-            AppState.add("切替", "メガネのマイクが見つからず、スマホのマイクで聞いています")
+    /** エージェント用にマイクを開く。メガネからの呼び出しでスマホのマイクを使うときは、設定に応じて応えだけ返す。 */
+    private suspend fun openAgentMic(mic: MicSource, fromHeadset: Boolean): AudioCapture? {
+        if (fromHeadset && mic == MicSource.PHONE && settings.ackHeadsetWithPhoneMic) {
+            val ok = headset.acknowledge(settings.glassesAddress)
+            if (!ok) AppState.add("メガネ", "呼び出しに応えられませんでした（次の呼び出しは5秒ほど待ちます）")
         }
-        // Bluetooth の通話用経路は開いてすぐは無音なことがあるので少し待つ
-        if (cap.usingGlassesMic) delay(300)
+        val cap = AudioCapture(this, headset)
+        if (!cap.start(mic, settings.glassesMicMethod, settings.glassesAddress)) {
+            if (mic == MicSource.GLASSES && cap.start(MicSource.PHONE)) {
+                AppState.add("切替", "メガネのマイクを開けなかったので、スマホのマイクで聞きます")
+                return cap
+            }
+            AppState.add("失敗", "マイクを開けませんでした")
+            return null
+        }
+        if (mic == MicSource.GLASSES) {
+            if (cap.usingGlassesMic) AppState.add("マイク", "メガネ（${cap.methodUsed}、${cap.scoOpenMs}ミリ秒で開きました）")
+            else AppState.add("切替", "メガネのマイクが見つからず、スマホのマイクで聞いています")
+        }
+        return cap
+    }
+
+    /** 1回分の発話を録る。話し終えて約1秒黙ったら終わり。最初の8秒に声がなければ空。 */
+    private suspend fun listenOnce(cap: AudioCapture): List<FloatArray> {
         val vadPath = models.file(ModelCatalog.VAD, "silero_vad.onnx").absolutePath
         val seg = SpeechSegmenter(vadPath, minSilenceSec = 0.9f, maxSpeechSec = CohereAsr.MAX_SECONDS)
         val out = mutableListOf<FloatArray>()
@@ -396,9 +422,14 @@ class CompanionService : LifecycleService() {
         val s = MediaSessionCompat(this, "EyewearCompanion")
         s.setCallback(object : MediaSessionCompat.Callback() {
             override fun onMediaButtonEvent(mediaButtonEvent: Intent): Boolean {
-                if (!settings.mediaButtonForAgent) return false
                 val ev = IntentCompat.getParcelableExtra(mediaButtonEvent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
                     ?: return false
+                if (AppState.inputTest.value) {
+                    val act = if (ev.action == KeyEvent.ACTION_DOWN) "押した" else "離した"
+                    AppState.recordInput("メディアボタン", "${KeyEvent.keyCodeToString(ev.keyCode)}（$act）")
+                    return true
+                }
+                if (!settings.mediaButtonForAgent) return false
                 if (ev.action != KeyEvent.ACTION_DOWN) return true
                 when (ev.keyCode) {
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK,
@@ -418,10 +449,14 @@ class CompanionService : LifecycleService() {
         )
         s.isActive = settings.mediaButtonForAgent
         session = s
+        // 診断画面の入力テスト中だけ、メディアボタンを受け取れるようにする
+        scope.launch {
+            AppState.inputTest.collect { withContext(Dispatchers.Main) { refreshMediaSession() } }
+        }
     }
 
     fun refreshMediaSession() {
-        session?.isActive = settings.mediaButtonForAgent
+        session?.isActive = settings.mediaButtonForAgent || AppState.inputTest.value
     }
 
     private fun goForeground() {
@@ -455,14 +490,16 @@ class CompanionService : LifecycleService() {
         const val ACTION_SEND_TEXT = "send_text"
         const val ACTION_QUIT = "quit"
         const val EXTRA_TEXT = "text"
+        const val EXTRA_FROM_HEADSET = "from_headset"
         private const val NOTIFICATION_ID = 1
 
         @Volatile var running: CompanionService? = null
             private set
 
-        fun send(context: Context, action: String, text: String? = null) {
+        fun send(context: Context, action: String, text: String? = null, fromHeadset: Boolean = false) {
             val i = Intent(context, CompanionService::class.java).setAction(action)
             if (text != null) i.putExtra(EXTRA_TEXT, text)
+            if (fromHeadset) i.putExtra(EXTRA_FROM_HEADSET, true)
             context.startForegroundService(i)
         }
     }

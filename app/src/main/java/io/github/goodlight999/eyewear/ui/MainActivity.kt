@@ -174,6 +174,10 @@ private fun MainScreen(settings: Settings, models: ModelManager, askPermissions:
                 }
             }
             Choice("エージェントに話すマイク", MicSource.entries.map { it.label to it }, settings.agentMic) { settings.agentMic = it }
+            Toggle("ロック画面のままでもメガネから呼べる", settings.showWhenLocked) { settings.showWhenLocked = it }
+            Toggle("スマホのマイクで聞くときもメガネの呼び出しに応える（次のダブルタップを5秒待たずに受け付ける）", settings.ackHeadsetWithPhoneMic) {
+                settings.ackHeadsetWithPhoneMic = it
+            }
             Toggle("返事を読み上げる", settings.speakAgentReply) { settings.speakAgentReply = it }
             Toggle("自動操作のあとホーム画面に戻す", settings.automationGoHome) { settings.automationGoHome = it }
             NumberField("自動操作で返事を待つ秒数", settings.automationTimeoutSec) { settings.automationTimeoutSec = it.coerceAtLeast(10) }
@@ -183,6 +187,9 @@ private fun MainScreen(settings: Settings, models: ModelManager, askPermissions:
             }
             TextArea("Termux の受け口スクリプト", settings.termuxScript) { settings.termuxScript = it }
         }
+
+        item { Section("メガネ") }
+        item { GlassesPanel(settings) }
 
         item { Section("モデル（端末に保存）") }
         items(ModelCatalog.ALL, key = { it.id }) { spec -> ModelRow(models, spec, tick) }
@@ -217,6 +224,9 @@ private fun MainScreen(settings: Settings, models: ModelManager, askPermissions:
                 context.startActivity(
                     Intent(AndroidSettings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
                 )
+            }
+            SetupRow("診断（実機で動きを確かめる）", "開く") {
+                context.startActivity(Intent(context, DiagnosticsActivity::class.java))
             }
             SetupRow("常駐を終える", "終了") { CompanionService.send(context, CompanionService.ACTION_QUIT) }
         }
@@ -257,7 +267,7 @@ private fun TypedCommand(context: Context) {
 }
 
 @Composable
-private fun Section(title: String) {
+internal fun Section(title: String) {
     Column {
         Spacer(Modifier.height(8.dp))
         Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
@@ -266,7 +276,7 @@ private fun Section(title: String) {
 }
 
 @Composable
-private fun ModelRow(models: ModelManager, spec: ModelSpec, tick: Int) {
+internal fun ModelRow(models: ModelManager, spec: ModelSpec, tick: Int) {
     val ready = models.isReady(spec).also { tick }
     val progress = models.progress(spec).also { tick }
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
@@ -289,7 +299,7 @@ private fun ModelRow(models: ModelManager, spec: ModelSpec, tick: Int) {
 }
 
 @Composable
-private fun SetupRow(label: String, action: String, onClick: () -> Unit) {
+internal fun SetupRow(label: String, action: String, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f))
         TextButton(onClick = onClick) { Text(action) }
@@ -297,7 +307,7 @@ private fun SetupRow(label: String, action: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun Toggle(label: String, initial: Boolean, onChange: (Boolean) -> Unit) {
+internal fun Toggle(label: String, initial: Boolean, onChange: (Boolean) -> Unit) {
     var v by remember { mutableStateOf(initial) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f))
@@ -306,7 +316,7 @@ private fun Toggle(label: String, initial: Boolean, onChange: (Boolean) -> Unit)
 }
 
 @Composable
-private fun NumberField(label: String, initial: Int, onChange: (Int) -> Unit) {
+internal fun NumberField(label: String, initial: Int, onChange: (Int) -> Unit) {
     var v by remember { mutableStateOf(initial.toString()) }
     OutlinedTextField(
         value = v,
@@ -319,7 +329,7 @@ private fun NumberField(label: String, initial: Int, onChange: (Int) -> Unit) {
 }
 
 @Composable
-private fun TextArea(label: String, initial: String, onChange: (String) -> Unit) {
+internal fun TextArea(label: String, initial: String, onChange: (String) -> Unit) {
     var v by remember { mutableStateOf(initial) }
     OutlinedTextField(
         value = v, onValueChange = { v = it; onChange(it) },
@@ -328,7 +338,7 @@ private fun TextArea(label: String, initial: String, onChange: (String) -> Unit)
 }
 
 @Composable
-private fun <T> Choice(label: String, options: List<Pair<String, T>>, initial: T, onChange: (T) -> Unit) {
+internal fun <T> Choice(label: String, options: List<Pair<String, T>>, initial: T, onChange: (T) -> Unit) {
     var current by remember { mutableStateOf(initial) }
     var open by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -349,6 +359,6 @@ private fun <T> Choice(label: String, options: List<Pair<String, T>>, initial: T
 }
 
 @Composable
-private fun LanguagePicker(label: String, initial: String, onChange: (String) -> Unit) {
+internal fun LanguagePicker(label: String, initial: String, onChange: (String) -> Unit) {
     Choice(label, Languages.ALL.map { it.label to it.plamo }, initial, onChange)
 }

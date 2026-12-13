@@ -39,7 +39,12 @@ object TermuxBridge {
         prompt: String,
         newConversation: Boolean,
         timeoutMs: Long,
-    ): TermuxResult {
+    ): TermuxResult = runCommand(
+        context, script, arrayOf(agent, prompt, if (newConversation) "new" else "continue"), timeoutMs,
+    )
+
+    /** Termux で任意のコマンドを裏で動かし、結果を待つ（Termux 側で allow-external-apps が必要）。 */
+    suspend fun runCommand(context: Context, path: String, args: Array<String>, timeoutMs: Long): TermuxResult {
         val id = ids.getAndIncrement()
         val deferred = CompletableDeferred<TermuxResult>()
         waiting[id] = deferred
@@ -52,11 +57,8 @@ object TermuxBridge {
         val intent = Intent()
             .setClassName(TERMUX, "com.termux.app.RunCommandService")
             .setAction("com.termux.RUN_COMMAND")
-            .putExtra("com.termux.RUN_COMMAND_PATH", script)
-            .putExtra(
-                "com.termux.RUN_COMMAND_ARGUMENTS",
-                arrayOf(agent, prompt, if (newConversation) "new" else "continue"),
-            )
+            .putExtra("com.termux.RUN_COMMAND_PATH", path)
+            .putExtra("com.termux.RUN_COMMAND_ARGUMENTS", args)
             .putExtra("com.termux.RUN_COMMAND_WORKDIR", "/data/data/com.termux/files/home")
             .putExtra("com.termux.RUN_COMMAND_BACKGROUND", true)
             .putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", pi)
@@ -71,6 +73,8 @@ object TermuxBridge {
         waiting.remove(id)
         return r ?: TermuxResult("", "", -1, "時間内に返事がありませんでした")
     }
+
+    const val BASH = "/data/data/com.termux/files/usr/bin/bash"
 
     const val EXTRA_ID = "eyewear_termux_id"
 }
