@@ -7,8 +7,6 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothSocket
 import android.content.Context
 import android.content.pm.PackageManager
-import android.media.AudioDeviceInfo
-import android.media.AudioManager
 import io.github.goodlight999.eyewear.core.DevicePick
 import io.github.goodlight999.eyewear.core.MbbRedact
 import io.github.goodlight999.eyewear.SppChannel
@@ -48,18 +46,13 @@ class GlassesLink(context: Context) {
 
     /**
      * ペアリング済みのメガネ。address が空なら、名前に Eyewear を含むものが1台のときだけ。
-     * そういう機器がなければ、音楽用（A2DP）につながっている機器が1台だけのときにそれ。
      */
     @SuppressLint("MissingPermission")
     fun findGlasses(address: String): BluetoothDevice? {
         if (!hasPermission()) return null
         val bonded = runCatching { adapter?.bondedDevices.orEmpty() }.getOrDefault(emptySet())
         if (address.isNotBlank()) return bonded.firstOrNull { it.address.equals(address, ignoreCase = true) }
-        val connected = runCatching {
-            app.getSystemService(AudioManager::class.java).getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-                .filter { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }.map { it.address }.toSet()
-        }.getOrDefault(emptySet())
-        val picked = DevicePick.pick(bonded.map { runCatching { it.name }.getOrNull() to it.address }, connected)
+        val picked = DevicePick.automatic(bonded.map { runCatching { it.name }.getOrNull() to it.address })
             ?: return null
         return bonded.firstOrNull { it.address == picked }
     }
@@ -131,7 +124,7 @@ class GlassesLink(context: Context) {
         }
     }
 
-    /** detail のときは、返事の中身（MbbRedact で伏せたもの）と、読めなかったバイトの数と先頭を記録する。 */
+    /** detail のときは、返事の中身（MbbRedact で伏せたもの）と、読めなかったバイト数を記録する。 */
     private fun readLoop(socket: BluetoothSocket, out: Channel<MbbPacket>, log: (String) -> Unit, detail: Boolean) {
         val stream = MbbStream()
         val buf = ByteArray(1024)
@@ -142,16 +135,11 @@ class GlassesLink(context: Context) {
                 if (n <= 0) break
                 val before = stream.dropped
                 for (p in stream.feed(buf, n)) {
-                    when {
-                        detail -> log("← ${MbbRedact.describe(p)}")
-                        // 接続先の名称やアドレス、機器識別情報は記録に含めない。
-                        p.op in listOf(Mbb.PEERS, Mbb.PREFERRED, Mbb.HOST_ACTION, Mbb.VERSION, 0x2B36) -> log("← 識別情報を省略")
-                        else -> log("← $p")
-                    }
+                    if (detail) log("← ${MbbRedact.describe(p)}")
                     out.trySend(p)
                 }
                 if (detail && stream.dropped > before) {
-                    log("← 読めなかったバイト ${stream.dropped - before}（この受信の先頭 ${buf.copyOf(minOf(n, 4)).toHex()}、全${n}バイト）")
+                    log("← 解析できなかったデータ ${stream.dropped - before} バイト")
                 }
             }
         } catch (_: IOException) {

@@ -111,6 +111,8 @@ private fun MainScreen(settings: Settings, models: ModelManager, askPermissions:
     val mode by AppState.mode.collectAsState()
     val status by AppState.status.collectAsState()
     val log by AppState.log.collectAsState()
+    val scope = rememberCoroutineScope()
+    val checkingModels = remember { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
     var tick by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) { while (true) { delay(1000); tick++ } }
 
@@ -197,7 +199,24 @@ private fun MainScreen(settings: Settings, models: ModelManager, askPermissions:
 
 
         item { Section("モデル（端末に保存）") }
-        items(ModelCatalog.ALL, key = { it.id }) { spec -> ModelRow(models, spec, tick) }
+        items(ModelCatalog.ALL, key = { it.id }) { spec ->
+            // 行が画面外に出ても、取得の確認と登録は続ける。
+            ModelRow(models, spec, tick, checkingModels.containsKey(spec.id)) {
+                if (checkingModels.put(spec.id, true) == null) {
+                    scope.launch {
+                        try {
+                            models.download(spec, wifiOnly = true).forEach { AppState.add("モデル", it) }
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            AppState.add("取得失敗", e.message.orEmpty())
+                        } finally {
+                            checkingModels.remove(spec.id)
+                        }
+                    }
+                }
+            }
+        }
         item {
             Choice("翻訳の書き起こし", ModelCatalog.ASR.map { it.label to it.id }, settings.translateAsrModel) { settings.translateAsrModel = it }
             Choice("エージェントの書き起こし", ModelCatalog.ASR.map { it.label to it.id }, settings.agentAsrModel) { settings.agentAsrModel = it }
@@ -281,9 +300,7 @@ internal fun Section(title: String) {
 }
 
 @Composable
-internal fun ModelRow(models: ModelManager, spec: ModelSpec, tick: Int) {
-    val scope = rememberCoroutineScope()
-    var checking by remember { mutableStateOf(false) }
+internal fun ModelRow(models: ModelManager, spec: ModelSpec, tick: Int, checking: Boolean, onDownload: () -> Unit) {
     val ready = models.isReady(spec).also { tick }
     val progress = models.progress(spec).also { tick }
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
@@ -298,15 +315,9 @@ internal fun ModelRow(models: ModelManager, spec: ModelSpec, tick: Int) {
             when {
                 progress != null -> Text("${(progress * 100).toInt()}%")
                 ready -> TextButton(onClick = { models.delete(spec) }) { Text("消す") }
-                else -> TextButton(enabled = !checking, onClick = {
-                    checking = true
-                    scope.launch {
-                        runCatching { models.download(spec, wifiOnly = true) }
-                            .onSuccess { notes -> notes.forEach { AppState.add("モデル", it) } }
-                            .onFailure { AppState.add("取得失敗", it.message.orEmpty()) }
-                        checking = false
-                    }
-                }) { Text(if (checking) "確認中" else "取得") }
+                else -> TextButton(enabled = !checking, onClick = onDownload) {
+                    Text(if (checking) "確認中" else "取得")
+                }
             }
         }
         if (progress != null) LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())

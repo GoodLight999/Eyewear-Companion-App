@@ -180,31 +180,34 @@ class CompanionService : LifecycleService() {
         val segments = newSegmentChannel()
         val vadPath = models.file(ModelCatalog.VAD, "silero_vad.onnx").absolutePath
         val cap = AudioCapture(this@CompanionService, headset)
-        val segmenter = SpeechSegmenter(vadPath, minSilenceSec = 0.5f, maxSpeechSec = CohereAsr.MAX_SECONDS)
-        micLock.withLock { try {
-            if (!cap.start(settings.translateMic, settings.glassesMicMethod, settings.glassesAddress)) {
-                AppState.add("失敗", "マイクを開けませんでした")
-                return@coroutineScope
-            }
-            if (settings.translateMic == MicSource.GLASSES) {
-                AppState.add("マイク", if (cap.usingGlassesMic) "メガネ（${cap.methodUsed}）" else "メガネのマイクを開けず、スマホのマイクで聞いています")
-            }
-            AppState.setStatus("翻訳中: ${Languages.byPlamo(settings.sourceLang).label} → ${Languages.byPlamo(settings.targetLang).label}")
-            val worker = launch(Dispatchers.Default) { translateSegments(segments) }
+        micLock.withLock {
+            ensureActive()
+            val segmenter = SpeechSegmenter(vadPath, minSilenceSec = 0.5f, maxSpeechSec = CohereAsr.MAX_SECONDS)
             try {
-                while (isActive) {
-                    val frame = cap.read() ?: break
-                    if (settings.muteWhileSpeaking && speaker.speaking) continue
-                    for (seg in segmenter.accept(frame)) segments.trySend(seg)
+                if (!cap.start(settings.translateMic, settings.glassesMicMethod, settings.glassesAddress)) {
+                    AppState.add("失敗", "マイクを開けませんでした")
+                    return@coroutineScope
+                }
+                if (settings.translateMic == MicSource.GLASSES) {
+                    AppState.add("マイク", if (cap.usingGlassesMic) "メガネ（${cap.methodUsed}）" else "メガネのマイクを開けず、スマホのマイクで聞いています")
+                }
+                AppState.setStatus("翻訳中: ${Languages.byPlamo(settings.sourceLang).label} → ${Languages.byPlamo(settings.targetLang).label}")
+                val worker = launch(Dispatchers.Default) { translateSegments(segments) }
+                try {
+                    while (isActive) {
+                        val frame = cap.read() ?: break
+                        if (settings.muteWhileSpeaking && speaker.speaking) continue
+                        for (seg in segmenter.accept(frame)) segments.trySend(seg)
+                    }
+                } finally {
+                    worker.cancel()
+                    segments.cancel()
                 }
             } finally {
-                worker.cancel()
-                segments.cancel()
+                cap.stop()
+                segmenter.release()
             }
-        } finally {
-            cap.stop()
-            segmenter.release()
-        } }
+        }
     }
 
     private suspend fun translateSegments(segments: Channel<FloatArray>) {
@@ -336,38 +339,32 @@ class CompanionService : LifecycleService() {
      * 翻訳の書き起こしやモデルの読み込みを待たずに、マイクだけ先に開く（sessionLock は書き起こしの直前まで取らない）。
      */
     private suspend fun listenAndDispatch(fromHeadset: Boolean) {
-        micLock.lock()
-        var micHeld = true
-        try {
+        val (asr, samples) = micLock.withLock {
+            currentCoroutineContext().ensureActive()
             val cap = openAgentMic(settings.agentMic, fromHeadset) ?: return
-            var loaded: CohereAsr? = null
-            val samples = try {
-                loaded = ensureAgentAsr() ?: return
+            try {
+                val loaded = ensureAgentAsr() ?: return
                 currentCoroutineContext().ensureActive()
                 speaker.beep()
                 AppState.setStatus("聞いています")
-                listenOnce(cap)
+                loaded to listenOnce(cap)
             } finally {
                 cap.stop()
-                micHeld = false
-                micLock.unlock()
             }
-            val asr = loaded ?: return
-            speaker.beepDone()
-            if (samples.isEmpty()) { AppState.add("エージェント", "声が聞こえませんでした"); return }
+        }
+        currentCoroutineContext().ensureActive()
+        speaker.beepDone()
+        if (samples.isEmpty()) { AppState.add("エージェント", "声が聞こえませんでした"); return }
 
-            sessionLock.withLock {
-                currentCoroutineContext().ensureActive()
-                router.defaultTarget = settings.defaultTarget
-                AppState.setStatus("書き起こし中")
-                val text = samples.joinToString(" ") { asr.transcribe(it) }.trim()
-                currentCoroutineContext().ensureActive()
-                if (text.isBlank()) { speaker.speak("聞き取れませんでした", "ja"); return }
-                AppState.add("指示", text)
-                dispatch(router.route(text))
-            }
-        } finally {
-            if (micHeld) micLock.unlock()
+        sessionLock.withLock {
+            currentCoroutineContext().ensureActive()
+            router.defaultTarget = settings.defaultTarget
+            AppState.setStatus("書き起こし中")
+            val text = samples.joinToString(" ") { asr.transcribe(it) }.trim()
+            currentCoroutineContext().ensureActive()
+            if (text.isBlank()) { speaker.speak("聞き取れませんでした", "ja"); return }
+            AppState.add("指示", text)
+            dispatch(router.route(text))
         }
     }
 

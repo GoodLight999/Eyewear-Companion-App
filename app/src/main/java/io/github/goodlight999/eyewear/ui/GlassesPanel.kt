@@ -102,14 +102,12 @@ internal fun GlassesPanel(settings: Settings) {
                 .filter { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }.map { it.address }.toSet()
         }.getOrDefault(emptySet())
     }
-    val target = if (address.isBlank()) DevicePick.pick(devices.map { it.first to it.second }, a2dp)
-            ?.let { picked -> devices.find { it.second == picked } }
+    val suggestion = if (address.isBlank()) DevicePick.suggestion(devices, a2dp)
+        ?.let { picked -> devices.find { it.second == picked } } else null
+    val target = if (address.isBlank()) DevicePick.automatic(devices)
+        ?.let { picked -> devices.find { it.second == picked } }
         else devices.find { it.second.equals(address, true) }
-    val connected = remember(revision, target) {
-        target != null && audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
-            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP && it.address.equals(target.second, true)
-        }
-    }
+    val connected = target != null && a2dp.any { it.equals(target.second, true) }
     val fresh = st.address == target?.second && st.readAt > 0L
     val canWrite = fresh && !st.busy && !st.failed &&
         (isEvian(st.modelId) || (address.isNotBlank() && st.modelId == null && st.version != null))
@@ -127,6 +125,7 @@ internal fun GlassesPanel(settings: Settings) {
                 Text("HW2002-2S C1  ·  ブラック", style = MaterialTheme.typography.titleMedium)
                 Text(when {
                     !permitted -> "近くのデバイスへのアクセスが必要です"
+                    suggestion != null -> "接続中の機器  ${suggestion.first}"
                     target == null -> "Bluetooth でペアリングし、機器を選択してください"
                     connected -> "${target.first}  ·  音楽用の接続あり"
                     else -> "${target.first}  ·  音楽用の接続なし"
@@ -134,6 +133,11 @@ internal fun GlassesPanel(settings: Settings) {
             }
             when {
                 !permitted -> Button(onClick = { permission.launch(Manifest.permission.BLUETOOTH_CONNECT) }) { Text("許可") }
+                suggestion != null -> TextButton(enabled = !st.busy, onClick = {
+                    GlassesController.select(app, suggestion.second)
+                    address = suggestion.second
+                    GlassesController.readAll(app)
+                }) { Text("メガネに指定") }
                 target == null -> TextButton(onClick = { expanded = true }) { Text("機器を選択") }
                 else -> OutlinedButton(enabled = !st.busy, onClick = { GlassesController.readAll(app) }) {
                     Text(if (st.busy) "通信中" else "更新")
@@ -165,6 +169,7 @@ internal fun GlassesPanel(settings: Settings) {
                     GlassesController.select(app, it)
                     address = it
                     change = null
+                    if (it.isNotBlank()) GlassesController.readAll(app)
                 }
             }
         }
