@@ -229,6 +229,9 @@ class AudioCapture(private val context: Context, private val headset: HeadsetLin
         }
     }
 
+    /** 列に溜まった音を捨てる（モデルの読み込みを待つあいだの音を、次の聞き取りに混ぜないため）。 */
+    fun discardBuffered() = frames.clear()
+
     /** 1フレーム取り出す（届くまで待つ）。止まっていれば null。 */
     fun read(): FloatArray? {
         while (true) {

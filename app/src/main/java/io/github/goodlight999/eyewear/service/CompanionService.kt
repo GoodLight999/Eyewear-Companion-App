@@ -455,6 +455,8 @@ class CompanionService : LifecycleService() {
             try {
                 val loaded = ensureAgentAsr() ?: return
                 currentCoroutineContext().ensureActive()
+                // 読み込みを待つあいだに溜まった音は捨て、合図のあとから聞く
+                cap.discardBuffered()
                 speaker.beep()
                 AppState.setStatus("聞いています")
                 loaded to listenOnce(cap)
