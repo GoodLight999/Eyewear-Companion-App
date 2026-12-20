@@ -148,14 +148,42 @@ object Mbb {
     }
 }
 
-/** 流れてくるバイト列を枠に切り分ける。途中で切れた枠は次の入力とつなぐ。壊れた枠は捨てて 5A を探し直す。 */
+/**
+ * 流れてくるバイト列を枠に切り分ける。途中で切れた枠は次の入力とつなぐ。壊れた枠は捨てて 5A を探し直す。
+ *
+ * 長さを信じて待っている先頭が、実はまぎれ込んだゴミだと、後ろの本物の枠が出てこない。
+ * そこで、4バイト目（必ず 00）が違う先頭はその場で捨てる。それでも見分けられない先頭は、
+ * 問い合わせの返事を待ちきったときに [resync] で捨てる（読みの区切り方で結果が変わらないように、
+ * 届いたバイトだけで先頭を見限ることはしない）。読む側と問い合わせる側の両方から触るので同期する。
+ */
 class MbbStream {
     private var buf = ByteArray(0)
     var dropped = 0
         private set
 
+    @Synchronized
     fun feed(bytes: ByteArray, n: Int = bytes.size): List<MbbPacket> {
         buf += bytes.copyOf(n)
+        return drain()
+    }
+
+    /**
+     * 待っている途中の先頭を枠ではなかったとみなして1バイト捨て、残りから枠を探し直す。
+     * 返事を待ちきってもまだ先頭が欠けているときに呼ぶ。
+     */
+    @Synchronized
+    fun resync(): List<MbbPacket> {
+        if (buf.isEmpty()) return emptyList()
+        dropped += 1
+        buf = buf.copyOfRange(1, buf.size)
+        return drain()
+    }
+
+    /** 待っている途中の枠があるか。 */
+    @get:Synchronized
+    val pending: Boolean get() = buf.isNotEmpty()
+
+    private fun drain(): List<MbbPacket> {
         val out = ArrayList<MbbPacket>()
         while (true) {
             val start = buf.indexOf(0x5A.toByte())
@@ -163,7 +191,8 @@ class MbbStream {
             if (start > 0) { dropped += start; buf = buf.copyOfRange(start, buf.size) }
             if (buf.size < 3) break
             val len = ((buf[1].toInt() and 0xff) shl 8) or (buf[2].toInt() and 0xff)
-            if (len < 3 || len > Mbb.MAX_BODY) { dropped += 1; buf = buf.copyOfRange(1, buf.size); continue }
+            val badControl = buf.size >= 4 && buf[3] != 0.toByte()
+            if (len < 3 || len > Mbb.MAX_BODY || badControl) { dropped += 1; buf = buf.copyOfRange(1, buf.size); continue }
             if (buf.size < len + 5) break
             val frame = buf.copyOfRange(0, len + 5)
             val p = Mbb.decode(frame)

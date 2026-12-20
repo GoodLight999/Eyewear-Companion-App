@@ -17,7 +17,10 @@ android {
         ndk {
             // HONOR 400 Pro（Snapdragon 8 Gen 3）向け。64bit Arm のみ。
             abiFilters += listOf("arm64-v8a")
+            // エミュレータで動かす試験のときだけ、x86_64 も入れる（-Peyewear.extraAbi=x86_64）
+            providers.gradleProperty("eyewear.extraAbi").orNull?.let { abiFilters += it }
         }
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         externalNativeBuild {
             cmake {
                 arguments += listOf("-DANDROID_STL=c++_shared")
@@ -54,6 +57,17 @@ android {
         compose = true
         buildConfig = true
     }
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+            all { it.maxHeapSize = "3g" }
+        }
+    }
+    lint {
+        // 警告も一覧に出す（CI で読む）。ビルドを止めるかどうかは既定のまま
+        textReport = true
+        checkDependencies = false
+    }
     packaging {
         jniLibs {
             // sherpa-onnx の AAR と自前の llama ライブラリが同じ libc++_shared.so を持つ
@@ -80,4 +94,19 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui-tooling-preview")
     debugImplementation("androidx.compose.ui:ui-tooling")
+
+    // 実機なしで動かす試験（Robolectric で Bluetooth・録音・ダウンロードを真似る）
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("androidx.test:core-ktx:1.6.1")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+
+    // エミュレータで画面と入口を動かす試験
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test:rules:1.6.1")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation(platform("androidx.compose:compose-bom:2025.06.01"))
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

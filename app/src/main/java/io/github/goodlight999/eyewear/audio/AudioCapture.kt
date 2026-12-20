@@ -3,6 +3,7 @@ package io.github.goodlight999.eyewear.audio
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
 import android.content.Context
+import android.content.pm.PackageManager
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -73,6 +74,11 @@ class AudioCapture(private val context: Context, private val headset: HeadsetLin
     ): Boolean {
         methodUsed = "スマホのマイク"
         scoOpenMs = -1
+        // 録音の権限がなければ、メガネの通話用経路も開かずに終える（開いても録れない）
+        if (context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            Log.w(TAG, "RECORD_AUDIO is not granted")
+            return false
+        }
         selectedAddress = glassesAddress
         if (source == MicSource.GLASSES) {
             if (selectedAddress.isBlank()) selectedAddress = headset?.glasses("")?.address.orEmpty()

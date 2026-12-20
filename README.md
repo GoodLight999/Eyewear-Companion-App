@@ -126,6 +126,10 @@
 
 `./gradlew :core:test` で、端末のいらない部分（呼びかけの振り分け、翻訳の指示文、メガネの制御形式など）のテストが走ります。GitHub Actions でも毎回このテストのあとに APK を作ります。
 
+`./gradlew :app:testDebugUnitTest` は、実機なしでアプリ本体を動かすテストです（Robolectric）。偽物のメガネ（返事が1バイトずつ届く、ゴミや知らせが混ざる、黙る、途中で切れる、別の機種）を相手にした読み書き、偽物の通話用プロファイルでの呼び出しへの応え方、録音の開き方、モデルがないときの翻訳とエージェント、配布元に問い合わせられないときのモデル取得、画面を開くところまでを確かめます。提案（PR）ごとに `.github/workflows/checks.yml` がこのテストと Android Lint、エミュレータでの画面と音声コマンドの入口の試験を動かします。エミュレータ用だけ `-Peyewear.extraAbi=x86_64` で x86_64 も入れて作ります。
+
+偽物はあくまで公開解析に合わせた作り物です。メガネが実際に返す値や、Android がメガネの呼び出しをどう扱うかは、実機の診断画面で確かめます。
+
 Android SDK と NDK があれば `./gradlew :app:assembleDebug`。sherpa-onnx の AAR は先に `app/libs/` へ置きます（取り方は `.github/workflows/build.yml`）。
 
 ## 配布用の署名
