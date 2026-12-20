@@ -206,7 +206,10 @@ private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
                 listOf("指定なし" to null, "常体（だ・である）" to PlamoPrompt.Form.PLAIN, "敬体（です・ます）" to PlamoPrompt.Form.POLITE),
                 settings.form,
             ) { settings.form = it }
-            Choice("翻訳で聞くマイク", MicSource.entries.map { it.label to it }, settings.translateMic) { settings.translateMic = it }
+            Text(
+                "翻訳中は、メガネのマイクで聞き、訳も通話の経路で読み上げます。メガネの通話経路を開けないときだけ、スマホのマイクと音楽の経路を使います。",
+                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Toggle("訳をメガネで読み上げる", settings.speakTranslation) { settings.speakTranslation = it }
             Choice("読み上げる声", VoiceMode.entries.map { it.label to it }, settings.voiceMode) { settings.voiceMode = it }
             // スライダーを離すと、その設定で試しに読み上げる

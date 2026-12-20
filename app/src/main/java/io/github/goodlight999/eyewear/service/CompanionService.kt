@@ -199,11 +199,19 @@ class CompanionService : LifecycleService() {
             ensureActive()
             val segmenter = SpeechSegmenter(vadPath, minSilenceSec = 0.5f, maxSpeechSec = CohereAsr.MAX_SECONDS)
             try {
-                if (!cap.start(settings.translateMic, settings.glassesMicMethod, settings.glassesAddress)) {
+                // 同時通訳なので、聞き取りと読み上げを同じ通話の経路で回す（読み上げ中も相手の声を聞ける）。
+                // メガネの通話経路が開けないときだけ、スマホのマイクと音楽の経路に戻る。
+                val mic = MicSource.GLASSES
+                if (!cap.start(mic, settings.glassesMicMethod, settings.glassesAddress, communication = true)) {
                     AppState.add("失敗", "マイクを開けませんでした")
                     return@coroutineScope
                 }
-                if (settings.translateMic == MicSource.GLASSES) {
+                // 通話として開けたときだけ、読み上げも同じ通話の経路に流す（エコーキャンセルが効く）
+                speaker.callRoute = cap.inCommunication
+                if (!cap.inCommunication) {
+                    AppState.add("マイク", "メガネの通話経路を開けなかったので、読み上げは音楽の経路で流します（読み上げを拾うことがあります）")
+                }
+                if (mic == MicSource.GLASSES) {
                     AppState.add("マイク", if (cap.usingGlassesMic) "メガネ（${cap.methodUsed}）" else "メガネのマイクを開けず、スマホのマイクで聞いています")
                 }
                 AppState.add(
@@ -238,6 +246,7 @@ class CompanionService : LifecycleService() {
                     segments.cancel()
                 }
             } finally {
+                speaker.callRoute = false
                 cap.stop()
                 segmenter.release()
             }

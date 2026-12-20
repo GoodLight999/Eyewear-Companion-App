@@ -38,6 +38,7 @@ class AudioCapture(private val context: Context, private val headset: HeadsetLin
     private var commSet = false
     private var vrDevice: BluetoothDevice? = null
     private var selectedAddress = ""
+    private var previousMode: Int? = null
 
     @Volatile private var running = false
     private var reader: Thread? = null
@@ -86,10 +87,24 @@ class AudioCapture(private val context: Context, private val headset: HeadsetLin
         method: GlassesMicMethod = GlassesMicMethod.AUTO,
         glassesAddress: String = "",
         scoWaitMs: Long = 3000,
+        communication: Boolean = false,
     ): Boolean {
         stop()
         return try {
-            startCapture(source, method, glassesAddress, scoWaitMs)
+            // 通話として開く: 音声モードを通話にしてから、通話経路でメガネのマイクを開く。
+            // 読み上げも同じ通話の経路に流すと、メガネと端末のエコーキャンセルが効く。
+            if (communication && source == MicSource.GLASSES) {
+                previousMode = am.mode
+                am.mode = AudioManager.MODE_IN_COMMUNICATION
+            }
+            val m = if (communication && source == MicSource.GLASSES) GlassesMicMethod.COMMUNICATION else method
+            val ok = startCapture(source, m, glassesAddress, scoWaitMs)
+            // メガネの通話経路を開けず、スマホのマイクに戻ったときは、音声モードも元に戻す
+            if (previousMode != null && !commSet) {
+                previousMode?.let { runCatching { am.mode = it } }
+                previousMode = null
+            }
+            ok
         } catch (e: kotlinx.coroutines.CancellationException) {
             stop()
             throw e
@@ -237,7 +252,12 @@ class AudioCapture(private val context: Context, private val headset: HeadsetLin
         }
         record = null
         closeGlassesMic()
+        previousMode?.let { runCatching { am.mode = it } }
+        previousMode = null
     }
+
+    /** 通話として開けたか（音声モードが通話で、メガネの通話経路が選ばれている）。 */
+    val inCommunication: Boolean get() = previousMode != null && commSet
 
     private fun closeGlassesMic() {
         if (commSet) {

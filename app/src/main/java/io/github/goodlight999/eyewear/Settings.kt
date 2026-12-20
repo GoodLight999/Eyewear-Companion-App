@@ -77,9 +77,6 @@ class Settings(context: Context) {
         get() = p.getString("translatorModel", "plamo3-0.8b-q4_0")!!
         set(v) = p.edit().putString("translatorModel", v).apply()
 
-    var translateMic: MicSource
-        get() = MicSource.valueOf(p.getString("translateMic", MicSource.PHONE.name)!!)
-        set(v) = p.edit().putString("translateMic", v.name).apply()
 
     var agentMic: MicSource
         get() = MicSource.valueOf(p.getString("agentMic", MicSource.GLASSES.name)!!)
