@@ -17,8 +17,9 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 読み上げ。メディア音声として流すので、メガネには A2DP（音楽と同じ経路）で届き、音量ボタンのメディア音量で上下する。
- * 通話用経路（SCO）を開かないぶん、メガネの電池が長持ちする。
+ * 読み上げ。ふだんはメディア音声として A2DP（音楽と同じ経路）で流し、音量ボタンのメディア音量で上下する。
+ * 翻訳中は [callRoute] を true にして通話の経路（HFP）で流す。マイクと同じ通話になるので、
+ * メガネと端末のエコーキャンセルが効き、読み上げ中も相手の声を聞き取れる（音は電話並み、音量は通話音量）。
  *
  * 大きさ: [levelDb] が 0 以下なら読み上げ自体の音量（0〜1）を下げ、0 を超えるぶんは
  * 読み上げ専用の音声セッションに LoudnessEnhancer をかけて持ち上げる（端末のメディア音量に上乗せ）。
@@ -43,13 +44,25 @@ class Speaker(context: Context, private val levelDb: () -> Float = { 0f }) {
     @Volatile var lastVoice: String? = null
         private set
 
-    init {
+    /** true なら通話の経路（翻訳中にマイクと同じ通話へ流す）、false ならメディア音声。 */
+    @Volatile var callRoute: Boolean = false
+        @Synchronized set(v) {
+            if (field == v) return
+            field = v
+            applyRoute()
+        }
+
+    private fun applyRoute() {
         tts.setAudioAttributes(
             AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setUsage(if (callRoute) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                 .build()
         )
+    }
+
+    init {
+        applyRoute()
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(id: String?) {}
             override fun onDone(id: String?) { if (id != null && pending.remove(id) && pending.isEmpty()) onIdle?.invoke() }

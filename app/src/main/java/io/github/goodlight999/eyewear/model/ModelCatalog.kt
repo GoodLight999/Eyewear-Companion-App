@@ -70,7 +70,18 @@ object ModelCatalog {
         files = listOf(hf("pfnet/plamo-3-translate-2b-GGUF", "plamo-3-translate-2b-Q4_0.gguf", 1_700 * MB)),
     )
 
-    val ALL = listOf(VAD, COHERE_NANO, COHERE_2B, PLAMO_08B, PLAMO_2B)
+    /** 「訳す先の言語で話された声は訳さない」で、話している言語を聞き分ける。書き起こしには使わない。 */
+    val LANGUAGE_ID = ModelSpec(
+        id = "whisper-tiny-lid",
+        label = "Whisper tiny（話している言語の聞き分け）",
+        note = "約105MB。訳す先の言語で話された声を訳さないときに使う。",
+        files = listOf(
+            hf("csukuangfj/sherpa-onnx-whisper-tiny", "tiny-encoder.int8.onnx", 13 * MB),
+            hf("csukuangfj/sherpa-onnx-whisper-tiny", "tiny-decoder.int8.onnx", 90 * MB),
+        ),
+    )
+
+    val ALL = listOf(VAD, COHERE_NANO, COHERE_2B, PLAMO_08B, PLAMO_2B, LANGUAGE_ID)
     val ASR = listOf(COHERE_NANO, COHERE_2B)
     val TRANSLATORS = listOf(PLAMO_08B, PLAMO_2B)
 

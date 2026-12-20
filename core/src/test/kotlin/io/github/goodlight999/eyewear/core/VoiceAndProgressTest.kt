@@ -6,6 +6,7 @@ import kotlin.math.sin
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -162,5 +163,51 @@ class AutoVolumeTest {
         assertEquals(1f to 600, AutoVolume.split(6f))
         val (v, mb) = AutoVolume.split(-6.02f)
         assertEquals(0.5f, v, 0.01f); assertEquals(0, mb)
+    }
+}
+
+class OwnLanguageTest {
+    @Test
+    fun japaneseTextLooksJapanese() {
+        assertEquals(true, OwnLanguage.looksLike("今日はいい天気ですね。", "ja"))
+        assertEquals(true, OwnLanguage.looksLike("了解。", "ja"))
+        assertEquals(true, OwnLanguage.looksLike("それはiPhoneの話？", "ja"))
+    }
+
+    @Test
+    fun englishOrRomajiIsNotJapanese() {
+        assertEquals(false, OwnLanguage.looksLike("Thank you very much.", "ja"))
+        assertEquals(false, OwnLanguage.looksLike("arigatou gozaimasu", "ja"))
+    }
+
+    @Test
+    fun noLettersCannotTell() {
+        assertEquals(null, OwnLanguage.looksLike("123。！", "ja"))
+        assertEquals(null, OwnLanguage.looksLike("", "ja"))
+    }
+
+    @Test
+    fun chineseNeedsNoKana() {
+        assertEquals(true, OwnLanguage.looksLike("我们走吧", "zh"))
+        assertEquals(false, OwnLanguage.looksLike("行きましょう", "zh"))
+    }
+
+    @Test
+    fun otherScripts() {
+        assertEquals(true, OwnLanguage.looksLike("안녕하세요", "ko"))
+        assertEquals(true, OwnLanguage.looksLike("Bonjour à tous", "fr"))
+        assertEquals(false, OwnLanguage.looksLike("こんにちは", "en"))
+    }
+
+    @Test
+    fun skipOnlyWhenHeardAsOwnAndTextAgrees() {
+        assertTrue(OwnLanguage.shouldSkip("ja", "そうですね", "ja"))
+        assertFalse(OwnLanguage.shouldSkip("en", "そうですね", "ja"))
+        assertFalse(OwnLanguage.shouldSkip(null, "そうですね", "ja"))
+        // 聞き分けは日本語でも、書き起こすと英字ばかりなら訳す
+        assertFalse(OwnLanguage.shouldSkip("ja", "Okay, let's go.", "ja"))
+        // 書き起こしが空や数字だけなら、聞き分けに従って飛ばす
+        assertTrue(OwnLanguage.shouldSkip("ja", "", "ja"))
+        assertTrue(OwnLanguage.shouldSkip("ja", null, "ja"))
     }
 }

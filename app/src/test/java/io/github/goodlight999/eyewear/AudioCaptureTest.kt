@@ -67,4 +67,19 @@ class AudioCaptureTest {
         assertEquals("スマホのマイク", cap.methodUsed)
         cap.stop()
     }
+
+    @Test fun communicationFallsBackAndRestoresTheAudioModeWithoutTheGlasses() = runBlocking {
+        shadowOf(app).grantPermissions(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.RECORD_AUDIO)
+        proxy.connectedDevices.toList().forEach { shadowOf(proxy).removeDevice(it) }
+        val am = app.getSystemService(android.media.AudioManager::class.java)
+        am.mode = android.media.AudioManager.MODE_NORMAL
+        val cap = AudioCapture(app, HeadsetLink(app))
+        assertTrue(cap.start(MicSource.GLASSES, communication = true))
+        assertFalse(cap.inCommunication)
+        // 通話経路を開けなかったので、音声モードは元のまま
+        assertEquals(android.media.AudioManager.MODE_NORMAL, am.mode)
+        assertNotNull(cap.read())
+        cap.stop()
+        assertNull(cap.read())
+    }
 }

@@ -2,6 +2,7 @@ package io.github.goodlight999.eyewear
 
 import android.content.Context
 import android.content.SharedPreferences
+import io.github.goodlight999.eyewear.core.AgentRouter
 import io.github.goodlight999.eyewear.core.AgentTarget
 import io.github.goodlight999.eyewear.core.EyewearProfile
 import io.github.goodlight999.eyewear.core.PlamoPrompt
@@ -76,9 +77,6 @@ class Settings(context: Context) {
         get() = p.getString("translatorModel", "plamo3-0.8b-q4_0")!!
         set(v) = p.edit().putString("translatorModel", v).apply()
 
-    var translateMic: MicSource
-        get() = MicSource.valueOf(p.getString("translateMic", MicSource.PHONE.name)!!)
-        set(v) = p.edit().putString("translateMic", v.name).apply()
 
     var agentMic: MicSource
         get() = MicSource.valueOf(p.getString("agentMic", MicSource.GLASSES.name)!!)
@@ -109,14 +107,16 @@ class Settings(context: Context) {
         get() = p.getInt("autoVolumeStrength", 50)
         set(v) = p.edit().putInt("autoVolumeStrength", v).apply()
 
+    /** 訳す先の言語（targetLang）で話された声は、訳さず読み上げもしない。 */
+    var skipOwnLanguage: Boolean
+        get() = p.getBoolean("skipOwnLanguage", true)
+        set(v) = p.edit().putBoolean("skipOwnLanguage", v).apply()
+
     var voiceMode: VoiceMode
         get() = runCatching { VoiceMode.valueOf(p.getString("voiceMode", VoiceMode.MATCH_SPEAKER.name)!!) }.getOrDefault(VoiceMode.MATCH_SPEAKER)
         set(v) = p.edit().putString("voiceMode", v.name).apply()
 
     /** 読み上げ中は翻訳用の録音を止めるか（自分の読み上げ音を拾う場合に） */
-    var muteWhileSpeaking: Boolean
-        get() = p.getBoolean("muteWhileSpeaking", false)
-        set(v) = p.edit().putBoolean("muteWhileSpeaking", v).apply()
 
     /** 訳の一貫性のためにプロンプトへ含める直前の訳の数 */
     var historyTurns: Int
@@ -149,6 +149,14 @@ class Settings(context: Context) {
         AgentRoute.valueOf(p.getString("route_${t.name}", AgentRoute.AUTO.name)!!)
 
     fun setRoute(t: AgentTarget, r: AgentRoute) = p.edit().putString("route_${t.name}", r.name).apply()
+
+    /** 使う人が足した呼び名（読点区切りの入力のまま）。既定は空。 */
+    fun extraNames(t: AgentTarget): String = p.getString("names_${t.name}", "")!!
+
+    fun setExtraNames(t: AgentTarget, v: String) = p.edit().putString("names_${t.name}", v).apply()
+
+    fun extraNamesMap(): Map<AgentTarget, List<String>> =
+        AgentTarget.entries.associateWith { AgentRouter.parseNames(extraNames(it)) }
 
     var speakAgentReply: Boolean
         get() = p.getBoolean("speakAgentReply", true)

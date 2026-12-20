@@ -2,7 +2,7 @@
 set -euo pipefail
 umask 077
 : "${EYEWEAR_SIGNING:?GitHub Actions に EYEWEAR_SIGNING を登録してください}"
-expected=137bd21dc44016810e022e3ea969bf7ca25bbc0e29338ad63276e47983ba25a2
+expected=00a8adf55684e2543b5127ea0bf4da77f640c22d760a99ac2acf804351fe00b8
 input=app/build/outputs/apk/release/app-release-unsigned.apk
 output=dist/Eyewear-Companion.apk
 tmp=$(mktemp -d)
@@ -16,7 +16,7 @@ tail -n +2 "$tmp/bundle" | base64 --decode > "$tmp/key.p12"
 fingerprint=$(keytool -exportcert -alias eyewear -keystore "$tmp/key.p12" -storetype PKCS12 \
   -storepass:file "$tmp/password" | sha256sum | cut -d' ' -f1)
 if [[ "$fingerprint" != "$expected" ]]; then
-  echo "初回版と異なる証明書です。配布を中止しました。" >&2
+  echo "登録された証明書が想定と違います。配布を中止しました。" >&2
   exit 1
 fi
 signer=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)

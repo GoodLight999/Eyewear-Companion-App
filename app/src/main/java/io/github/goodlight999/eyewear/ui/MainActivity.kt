@@ -196,12 +196,20 @@ private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
         item {
             LanguagePicker("相手の言葉", settings.sourceLang) { settings.sourceLang = it }
             LanguagePicker("訳す先", settings.targetLang) { settings.targetLang = it }
+            Toggle("訳す先の言語で話された声は訳さない（読み上げもしない）", settings.skipOwnLanguage) { settings.skipOwnLanguage = it }
+            Text(
+                "話している言語を Whisper tiny で聞き分けます（モデル欄から取得）。入れたときは、次に翻訳を始めたときから効きます。",
+                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Choice(
                 "日本語の文体",
                 listOf("指定なし" to null, "常体（だ・である）" to PlamoPrompt.Form.PLAIN, "敬体（です・ます）" to PlamoPrompt.Form.POLITE),
                 settings.form,
             ) { settings.form = it }
-            Choice("翻訳で聞くマイク", MicSource.entries.map { it.label to it }, settings.translateMic) { settings.translateMic = it }
+            Text(
+                "翻訳中は、メガネのマイクで聞き、訳も通話の経路で読み上げます。メガネの通話経路を開けないときだけ、スマホのマイクと音楽の経路を使います。",
+                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Toggle("訳をメガネで読み上げる", settings.speakTranslation) { settings.speakTranslation = it }
             Choice("読み上げる声", VoiceMode.entries.map { it.label to it }, settings.voiceMode) { settings.voiceMode = it }
             // スライダーを離すと、その設定で試しに読み上げる
@@ -240,7 +248,6 @@ private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
                     AppState.add("読み上げ", "話している人に合わせる設定では、声の高さから女性・男性の声を選びます（試しは女性の声）")
                 }
             }) { Text("読み上げを試す") }
-            Toggle("読み上げ中は聞き取りを止める", settings.muteWhileSpeaking) { settings.muteWhileSpeaking = it }
             NumberField("前の訳をいくつ参考にするか", settings.historyTurns) { settings.historyTurns = it.coerceIn(0, 8) }
             TextArea("場面の説明（任意）", settings.context) { settings.context = it }
             TextArea("用語集（1行に「原語 => 訳語」）", settings.glossary) { settings.glossary = it }
@@ -250,6 +257,9 @@ private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
         item {
             Choice("呼びかけがないときの宛先", AgentTarget.entries.map { it.label to it }, settings.defaultTarget) {
                 settings.defaultTarget = it
+            }
+            for (t in AgentTarget.entries) {
+                TextArea("${t.label}の呼び名を足す（読点で区切る。この端末にだけ保存）", settings.extraNames(t)) { settings.setExtraNames(t, it) }
             }
             for (t in AgentTarget.entries) {
                 if (t == AgentTarget.MUSE) {
@@ -287,6 +297,7 @@ private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
                         ModelCatalog.byId(settings.translateAsrModel),
                         ModelCatalog.byId(settings.translatorModel),
                         ModelCatalog.byId(settings.agentAsrModel),
+                        ModelCatalog.LANGUAGE_ID.takeIf { settings.skipOwnLanguage },
                     )
                     val n = ModelJobs.downloadAll(context, selected)
                     AppState.add("モデル", if (n == 0) "選んでいるモデルはどれも保存済みか取得中です" else "選んでいるモデル${n}件の取得を頼みました")
