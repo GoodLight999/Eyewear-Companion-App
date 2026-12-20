@@ -64,6 +64,8 @@ class GlassesLink(context: Context) {
         private val replyMs: Long,
         val channelUsed: String,
         val address: String,
+        private val stream: MbbStream,
+        private val detail: Boolean,
     ) {
         /**
          * 1つ送って、同じ命令の返事を待つ。replyMs 以内に来た分をすべて返す（通知が混ざることがある）。
@@ -89,6 +91,13 @@ class GlassesLink(context: Context) {
                     }
                 }
             }
+            if (got.none { it.op == p.op } && stream.pending) {
+                // 待ちきっても先頭の枠が欠けたまま。まぎれ込んだゴミとみなして区切り直す
+                val rescued = stream.resync()
+                while (incoming.tryReceive().getOrNull()?.also { got += it } != null) { /* 読む側が出した分 */ }
+                if (detail) rescued.forEach { log("← ${MbbRedact.describe(it)}（区切り直し）") }
+                got += rescued
+            }
             delay(GAP_MS)
             return got
         }
@@ -112,10 +121,11 @@ class GlassesLink(context: Context) {
         val dev = findGlasses(address) ?: error("ペアリング済みのメガネが見つかりません")
         val (socket, used) = connect(dev, channel, log)
         val incoming = Channel<MbbPacket>(128)
+        val stream = MbbStream()
         coroutineScope {
-            val reader: Job = launch(Dispatchers.IO) { readLoop(socket, incoming, log, detail) }
+            val reader: Job = launch(Dispatchers.IO) { readLoop(socket, stream, incoming, log, detail) }
             try {
-                Session(socket, incoming, log, replyMs, used, dev.address).block()
+                Session(socket, incoming, log, replyMs, used, dev.address, stream, detail).block()
             } finally {
                 runCatching { socket.close() }
                 reader.cancel()
@@ -125,8 +135,7 @@ class GlassesLink(context: Context) {
     }
 
     /** detail のときは、返事の中身（MbbRedact で伏せたもの）と、読めなかったバイト数を記録する。 */
-    private fun readLoop(socket: BluetoothSocket, out: Channel<MbbPacket>, log: (String) -> Unit, detail: Boolean) {
-        val stream = MbbStream()
+    private fun readLoop(socket: BluetoothSocket, stream: MbbStream, out: Channel<MbbPacket>, log: (String) -> Unit, detail: Boolean) {
         val buf = ByteArray(1024)
         try {
             val input = socket.inputStream

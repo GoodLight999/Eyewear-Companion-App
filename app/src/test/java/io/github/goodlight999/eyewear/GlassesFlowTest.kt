@@ -111,6 +111,16 @@ class GlassesFlowTest {
         assertEquals(2, st.hosts.size)
     }
 
+    @Test fun strayHeaderThatLooksLikeAFrameIsDroppedWhenTheReplyTimesOut() {
+        // 5A 長さ 00 まで本物と同じ形のゴミ。届いたバイトだけでは見分けられないので、返事を待ちきったときに区切り直す
+        arm { garbageBefore = byteArrayOf(0x5A, 0x00, 0x30, 0x00) }
+        val st = readAll(detail = true)
+        assertFalse(st.lastResult, st.failed)
+        assertEquals("000139", st.modelId)
+        assertEquals(80, st.battery?.left)
+        assertTrue(st.raw.joinToString("\n"), st.raw.any { it.contains("区切り直し") })
+    }
+
     @Test fun silentGlassesEndQuicklyWithAMessage() {
         arm { silent = true }
         val t0 = System.currentTimeMillis()

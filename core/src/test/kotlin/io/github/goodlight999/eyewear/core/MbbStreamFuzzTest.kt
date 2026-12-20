@@ -40,15 +40,36 @@ class MbbStreamFuzzTest {
                 repeat(r.nextInt(20)) { bytes += (if (r.nextInt(3) == 0) 0x5A else r.nextInt(256)).toByte() }
                 battery(idx).forEach { bytes += it }
             }
-            val got = feedInChunks(MbbStream(), bytes.toByteArray(), r, 64)
+            val s = MbbStream()
+            val got = ArrayList(feedInChunks(s, bytes.toByteArray(), r, 64))
+            // 返事を待ちきったときの見直し（GlassesLink の問い合わせが時間切れのたびに呼ぶ）
+            var guard = 0
+            while (s.pending && guard++ < 200) got += s.resync()
             assertEquals(k, got.count { it.op == Mbb.BATTERY })
         }
     }
 
     @Test fun strayHeaderDoesNotHoldBackTheNextFrame() {
         val s = MbbStream()
+        // 4バイト目が 00 でない先頭は、その場で捨てる
         assertEquals(1, s.feed(byteArrayOf(0x5A, 0x0F, 0xFF.toByte()) + battery(1)).size)
         assertEquals(1, s.feed(byteArrayOf(0x5A, 0x00, 0x30) + battery(2)).size)
+        // 見分けられない先頭（5A 長さ 00）は、返事を待ちきったときの見直しで捨てる
+        assertTrue(s.feed(byteArrayOf(0x5A, 0x00, 0x30, 0x00) + battery(3)).isEmpty())
+        assertEquals(1, s.resync().size)
+        assertFalse(s.pending)
+    }
+
+    @Test fun frameCarryingAnotherFrameInsideIsNotSplitByReadBoundaries() {
+        // TLV の値に、それだけで完全な枠になるバイト列が入っている返事
+        val inner = battery(7)
+        val outer = MbbPacket(0x01, 0x07, listOf(MbbTlv(7, inner), MbbTlv(10, "HUAWEI Eyewear 000139".encodeToByteArray()))).encode()
+        val cut = 6 + 2 + inner.size
+        for (at in listOf(cut, cut - 1, cut + 1, 8, outer.size - 1)) {
+            val s = MbbStream()
+            val got = s.feed(outer.copyOf(at)) + s.feed(outer.copyOfRange(at, outer.size))
+            assertEquals(listOf(Mbb.VERSION), got.map { it.op }, "区切り $at")
+        }
     }
 
     @Test fun framesSplitAtEveryByteBoundary() {
