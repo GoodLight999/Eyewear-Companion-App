@@ -117,9 +117,6 @@ class Settings(context: Context) {
         set(v) = p.edit().putString("voiceMode", v.name).apply()
 
     /** 読み上げ中は翻訳用の録音を止めるか（自分の読み上げ音を拾う場合に） */
-    var muteWhileSpeaking: Boolean
-        get() = p.getBoolean("muteWhileSpeaking", false)
-        set(v) = p.edit().putBoolean("muteWhileSpeaking", v).apply()
 
     /** 訳の一貫性のためにプロンプトへ含める直前の訳の数 */
     var historyTurns: Int

@@ -248,7 +248,6 @@ private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
                     AppState.add("読み上げ", "話している人に合わせる設定では、声の高さから女性・男性の声を選びます（試しは女性の声）")
                 }
             }) { Text("読み上げを試す") }
-            Toggle("読み上げ中は聞き取りを止める", settings.muteWhileSpeaking) { settings.muteWhileSpeaking = it }
             NumberField("前の訳をいくつ参考にするか", settings.historyTurns) { settings.historyTurns = it.coerceIn(0, 8) }
             TextArea("場面の説明（任意）", settings.context) { settings.context = it }
             TextArea("用語集（1行に「原語 => 訳語」）", settings.glossary) { settings.glossary = it }

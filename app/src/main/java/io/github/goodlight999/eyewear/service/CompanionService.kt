@@ -216,8 +216,7 @@ class CompanionService : LifecycleService() {
                 }
                 AppState.add(
                     "マイク",
-                    "${cap.methodUsed}、エコーキャンセラー${if (cap.echoCancel) "あり" else "なし"}" +
-                        if (settings.muteWhileSpeaking) "。読み上げ中は聞き取りを止める設定が入っています（読み上げ中の相手の声は捨てます）" else "",
+                    "${cap.methodUsed}、エコーキャンセラー${if (cap.echoCancel) "あり" else "なし"}",
                 )
                 AppState.setStatus("翻訳中: ${Languages.byPlamo(settings.sourceLang).label} → ${Languages.byPlamo(settings.targetLang).label}")
                 val worker = launch(Dispatchers.Default) { translateSegments(segments) }
@@ -238,7 +237,6 @@ class CompanionService : LifecycleService() {
                         }
                         // 話し声と自分の読み上げを除いた音で、周りの騒音を測る（読み上げの自動音量に使う）
                         Loudness.hear(frame, ignore = segmenter.inSpeech || speaker.speaking)
-                        if (settings.muteWhileSpeaking && speaker.speaking) continue
                         for (seg in segmenter.accept(frame)) segments.trySend(seg)
                     }
                 } finally {
