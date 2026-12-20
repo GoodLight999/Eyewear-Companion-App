@@ -164,7 +164,15 @@ class MbbStream {
             if (buf.size < 3) break
             val len = ((buf[1].toInt() and 0xff) shl 8) or (buf[2].toInt() and 0xff)
             if (len < 3 || len > Mbb.MAX_BODY) { dropped += 1; buf = buf.copyOfRange(1, buf.size); continue }
-            if (buf.size < len + 5) break
+            if (buf.size < len + 5) {
+                // 先頭の 5A がまぎれ込んだゴミだと、長さを信じて待つあいだ後ろの本物の枠が出てこない。
+                // 後ろにもう完全な枠が届いていれば、先頭は枠ではなかったとみなして捨てる。
+                val later = nextCompleteFrame(buf)
+                if (later < 0) break
+                dropped += later
+                buf = buf.copyOfRange(later, buf.size)
+                continue
+            }
             val frame = buf.copyOfRange(0, len + 5)
             val p = Mbb.decode(frame)
             if (p == null) { dropped += 1; buf = buf.copyOfRange(1, buf.size); continue }
@@ -172,6 +180,17 @@ class MbbStream {
             buf = buf.copyOfRange(len + 5, buf.size)
         }
         return out
+    }
+
+    /** 先頭より後ろで、CRC まで合う完全な枠が始まる位置。なければ -1。 */
+    private fun nextCompleteFrame(b: ByteArray): Int {
+        for (i in 1 until b.size - 7) {
+            if (b[i] != 0x5A.toByte()) continue
+            val len = ((b[i + 1].toInt() and 0xff) shl 8) or (b[i + 2].toInt() and 0xff)
+            if (len < 3 || len > Mbb.MAX_BODY || i + len + 5 > b.size) continue
+            if (Mbb.decode(b.copyOfRange(i, i + len + 5)) != null) return i
+        }
+        return -1
     }
 }
 
