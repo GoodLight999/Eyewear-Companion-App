@@ -50,6 +50,11 @@ jobs:
           mkdir -p app/libs
           curl -fsSL -o app/libs/sherpa-onnx-2.0.4.aar \
             https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-2.0.4.aar
+      - name: エミュレータの置き場所を空ける
+        # ランナーの空きが3GB弱しかなく、エミュレータの作業領域（約7GB）が作れないため、使わない道具を消す
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          df -h /home
       - name: KVM を使えるようにする
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -64,6 +69,7 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
+          disk-size: 4096M
           script: |
             ./gradlew --no-daemon -Peyewear.extraAbi=x86_64 :app:connectedDebugAndroidTest || (adb logcat -d -b crash; adb logcat -d | grep -iE "eyewear|AndroidRuntime|ForegroundService|AudioRecord" | tail -200; python3 scripts/print-test-results.py app/build/outputs/androidTest-results; exit 1)
             python3 scripts/print-test-results.py app/build/outputs/androidTest-results
