@@ -1,5 +1,6 @@
 package io.github.goodlight999.eyewear.service
 
+import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.Build
@@ -8,6 +9,7 @@ import io.github.goodlight999.eyewear.ui.AssistActivity
 
 /** クイック設定のタイルからエージェントを呼ぶ。 */
 class AgentTileService : TileService() {
+    @SuppressLint("StartActivityAndCollapseDeprecated")
     override fun onClick() {
         super.onClick()
         val intent = Intent(this, AssistActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -15,6 +17,7 @@ class AgentTileService : TileService() {
             val pi = PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE)
             startActivityAndCollapse(pi)
         } else {
+            // Android 13 以前は Intent 版しかない（14 以降は上の PendingIntent 版を使う）
             @Suppress("DEPRECATION")
             startActivityAndCollapse(intent)
         }
