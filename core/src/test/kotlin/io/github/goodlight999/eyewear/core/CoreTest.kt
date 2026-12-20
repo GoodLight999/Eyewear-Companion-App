@@ -104,3 +104,18 @@ class EnergyGateTest {
         assertFalse(g.accept(quiet))
     }
 }
+
+class ExtraNamesTest {
+    @Test
+    fun userAddedNameRoutesToItsAgent() {
+        val r = AgentRouter()
+        r.extraNames = mapOf(AgentTarget.MUSE to AgentRouter.parseNames("ルナ、ＬＵＮＡ"))
+        assertEquals(RoutedCommand(AgentTarget.MUSE, "今日の予定", true), r.route("ねえルナ、今日の予定"))
+        assertEquals(RoutedCommand(AgentTarget.MUSE, "hi", true), r.route("luna, hi"))
+    }
+
+    @Test
+    fun parseIgnoresBlanks() {
+        assertEquals(listOf("a", "b"), AgentRouter.parseNames(" a、, ,b\n"))
+    }
+}

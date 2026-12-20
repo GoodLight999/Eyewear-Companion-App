@@ -112,6 +112,7 @@ class CompanionService : LifecycleService() {
         dispatcher = AgentDispatcher(this, settings)
         headset = HeadsetLink(this)
         router.defaultTarget = settings.defaultTarget
+        router.extraNames = settings.extraNamesMap()
         setupMediaSession()
         running = this
     }
@@ -396,6 +397,7 @@ class CompanionService : LifecycleService() {
                 if (text == null) listenAndDispatch(fromHeadset) else sessionLock.withLock {
                     currentCoroutineContext().ensureActive()
                     router.defaultTarget = settings.defaultTarget
+                    router.extraNames = settings.extraNamesMap()
                     AppState.add("指示", text)
                     dispatch(router.route(text))
                 }
@@ -441,6 +443,7 @@ class CompanionService : LifecycleService() {
         sessionLock.withLock {
             currentCoroutineContext().ensureActive()
             router.defaultTarget = settings.defaultTarget
+            router.extraNames = settings.extraNamesMap()
             AppState.setStatus("書き起こし中")
             val text = samples.joinToString(" ") { asr.transcribe(it) }.trim()
             currentCoroutineContext().ensureActive()

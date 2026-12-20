@@ -2,6 +2,7 @@ package io.github.goodlight999.eyewear
 
 import android.content.Context
 import android.content.SharedPreferences
+import io.github.goodlight999.eyewear.core.AgentRouter
 import io.github.goodlight999.eyewear.core.AgentTarget
 import io.github.goodlight999.eyewear.core.EyewearProfile
 import io.github.goodlight999.eyewear.core.PlamoPrompt
@@ -154,6 +155,14 @@ class Settings(context: Context) {
         AgentRoute.valueOf(p.getString("route_${t.name}", AgentRoute.AUTO.name)!!)
 
     fun setRoute(t: AgentTarget, r: AgentRoute) = p.edit().putString("route_${t.name}", r.name).apply()
+
+    /** 使う人が足した呼び名（読点区切りの入力のまま）。既定は空。 */
+    fun extraNames(t: AgentTarget): String = p.getString("names_${t.name}", "")!!
+
+    fun setExtraNames(t: AgentTarget, v: String) = p.edit().putString("names_${t.name}", v).apply()
+
+    fun extraNamesMap(): Map<AgentTarget, List<String>> =
+        AgentTarget.entries.associateWith { AgentRouter.parseNames(extraNames(it)) }
 
     var speakAgentReply: Boolean
         get() = p.getBoolean("speakAgentReply", true)

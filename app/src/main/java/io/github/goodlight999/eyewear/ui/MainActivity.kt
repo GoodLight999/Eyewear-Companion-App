@@ -257,6 +257,9 @@ private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
                 settings.defaultTarget = it
             }
             for (t in AgentTarget.entries) {
+                TextArea("${t.label}の呼び名を足す（読点で区切る。この端末にだけ保存）", settings.extraNames(t)) { settings.setExtraNames(t, it) }
+            }
+            for (t in AgentTarget.entries) {
                 if (t == AgentTarget.MUSE) {
                     Text("Muse は Messenger で宛先を確認して送信してください。")
                     continue
