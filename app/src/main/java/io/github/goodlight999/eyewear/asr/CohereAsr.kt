@@ -32,15 +32,11 @@ class CohereAsr(modelDir: File, private val language: String, threads: Int) {
 
     val lang: String get() = language
 
-    /**
-     * 1回の呼び出しは最長35秒ほど。VAD で区切ったものを渡す。
-     * [language] を渡すと、その1回だけ別の言語として書き起こす（モデルを読み直さない）。
-     */
-    fun transcribe(samples: FloatArray, language: String? = null): String {
+    /** 1回の呼び出しは最長35秒ほど。VAD で区切ったものを渡す。 */
+    fun transcribe(samples: FloatArray): String {
         if (samples.isEmpty()) return ""
         val stream = recognizer.createStream()
         try {
-            if (language != null && language != this.language) stream.setOption("language", language)
             stream.acceptWaveform(samples, SAMPLE_RATE)
             recognizer.decode(stream)
             return recognizer.getResult(stream).text.trim()

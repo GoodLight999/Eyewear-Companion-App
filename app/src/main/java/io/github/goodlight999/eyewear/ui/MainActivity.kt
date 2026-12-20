@@ -197,10 +197,6 @@ private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
             LanguagePicker("相手の言葉", settings.sourceLang) { settings.sourceLang = it }
             LanguagePicker("訳す先", settings.targetLang) { settings.targetLang = it }
             Toggle("訳す先の言語で話された声は訳さない（読み上げもしない）", settings.skipOwnLanguage) { settings.skipOwnLanguage = it }
-            Text(
-                "話している言語を Whisper tiny で聞き分けます（モデル欄から取得）。入れたときは、次に翻訳を始めたときから効きます。",
-                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
             Choice(
                 "日本語の文体",
                 listOf("指定なし" to null, "常体（だ・である）" to PlamoPrompt.Form.PLAIN, "敬体（です・ます）" to PlamoPrompt.Form.POLITE),
@@ -297,7 +293,6 @@ private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
                         ModelCatalog.byId(settings.translateAsrModel),
                         ModelCatalog.byId(settings.translatorModel),
                         ModelCatalog.byId(settings.agentAsrModel),
-                        ModelCatalog.LANGUAGE_ID.takeIf { settings.skipOwnLanguage },
                     )
                     val n = ModelJobs.downloadAll(context, selected)
                     AppState.add("モデル", if (n == 0) "選んでいるモデルはどれも保存済みか取得中です" else "選んでいるモデル${n}件の取得を頼みました")
