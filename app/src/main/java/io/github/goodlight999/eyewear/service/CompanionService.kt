@@ -22,11 +22,13 @@ import io.github.goodlight999.eyewear.Settings
 import io.github.goodlight999.eyewear.VoiceMode
 import io.github.goodlight999.eyewear.agent.AgentDispatcher
 import io.github.goodlight999.eyewear.asr.CohereAsr
+import io.github.goodlight999.eyewear.asr.LanguageId
 import io.github.goodlight999.eyewear.asr.SpeechSegmenter
 import io.github.goodlight999.eyewear.audio.AudioCapture
 import io.github.goodlight999.eyewear.bt.HeadsetLink
 import io.github.goodlight999.eyewear.core.AgentRouter
 import io.github.goodlight999.eyewear.core.Languages
+import io.github.goodlight999.eyewear.core.OwnLanguage
 import io.github.goodlight999.eyewear.core.RoutedCommand
 import io.github.goodlight999.eyewear.core.SpeechText
 import io.github.goodlight999.eyewear.model.ModelCatalog
@@ -90,6 +92,7 @@ class CompanionService : LifecycleService() {
     private var translateJob: Job? = null
     private var translateAsrId: String? = null
     private var translateAsr: CohereAsr? = null
+    @Volatile private var languageId: LanguageId? = null
     @Volatile private var translator: PlamoTranslator? = null
     private var translatorId: String? = null
     private val voiceGuess = SpeakerVoiceGuess()
@@ -145,7 +148,7 @@ class CompanionService : LifecycleService() {
         lifetime.invokeOnCompletion {
             Dispatchers.IO.dispatch(kotlin.coroutines.EmptyCoroutineContext, Runnable {
                 speaker.release()
-                translateAsr?.release(); agentAsr?.release(); translator?.release()
+                translateAsr?.release(); agentAsr?.release(); translator?.release(); languageId?.release()
                 headset.release()
             })
         }
@@ -229,6 +232,7 @@ class CompanionService : LifecycleService() {
                 currentCoroutineContext().ensureActive()
                 val asr = translateAsr ?: continue
                 val tr = translator ?: continue
+                if (isOwnLanguage(asr, seg)) continue
                 // 読み上げる声は、訳す前に元の声の高さで決める（書き起こしより軽い）
                 val gender = if (settings.speakTranslation) voiceFor(seg) else null
                 val src = runCatching { asr.transcribe(seg) }.getOrDefault("")
@@ -256,6 +260,24 @@ class CompanionService : LifecycleService() {
         } finally {
             translator?.clearHistory()
         }
+    }
+
+    /**
+     * 訳す先の言語（settings.targetLang）で話された声なら、記録に残して true を返す（訳さず、読み上げもしない）。
+     * 聞き分けたら、訳す先の言語で書き起こし直して文字の種類でも確かめる（OwnLanguage.shouldSkip）。
+     */
+    private fun isOwnLanguage(asr: CohereAsr, seg: FloatArray): Boolean {
+        if (!settings.skipOwnLanguage) return false
+        val lid = languageId ?: return false
+        val own = Languages.byPlamo(settings.targetLang).cohere ?: return false
+        val heard = runCatching { lid.detect(seg) }.getOrNull()
+        if (heard != own) return false
+        val ownText = runCatching { asr.transcribe(seg, own) }.getOrNull()
+        if (!OwnLanguage.shouldSkip(heard, ownText, own)) return false
+        if (!ownText.isNullOrBlank()) {
+            AppState.add("${Languages.byPlamo(settings.targetLang).label}（訳さない）", ownText)
+        }
+        return true
     }
 
     private fun pauseTranslation() {
@@ -307,7 +329,7 @@ class CompanionService : LifecycleService() {
 
     private suspend fun ensureTranslateModels(): Boolean = modelLock.withLock {
         val vad = ModelCatalog.VAD
-        val st = models.statuses(listOf(vad) + ModelCatalog.ASR + ModelCatalog.TRANSLATORS)
+        val st = models.statuses(listOf(vad, ModelCatalog.LANGUAGE_ID) + ModelCatalog.ASR + ModelCatalog.TRANSLATORS)
         if (st[vad.id] !is ModelStatus.Ready) {
             AppState.add("失敗", "${vad.label} は${statusText(st[vad.id])}。モデル欄から取得してください")
             return false
@@ -324,6 +346,19 @@ class CompanionService : LifecycleService() {
             translateAsr?.release(); translateAsr = null
             translateAsr = CohereAsr(models.dir(asrSpec), lang, settings.asrThreads)
             translateAsrId = asrSpec.id
+        }
+        val lidSpec = ModelCatalog.LANGUAGE_ID
+        if (settings.skipOwnLanguage && languageId == null) {
+            if (st[lidSpec.id] is ModelStatus.Ready) {
+                languageId = runCatching { LanguageId(models.dir(lidSpec), 1) }
+                    .onFailure { AppState.add("失敗", "${lidSpec.label} を読み込めませんでした。訳す先の言語の声も訳します") }
+                    .getOrNull()
+            } else {
+                AppState.add(
+                    "モデル",
+                    "${Languages.byPlamo(settings.targetLang).label}で話された声を訳さないには ${lidSpec.label} が要ります（${statusText(st[lidSpec.id])}）。それまでは全部訳します",
+                )
+            }
         }
         if (translator == null || translatorId != trSpec.id) {
             AppState.setStatus("翻訳モデルを読み込み中")

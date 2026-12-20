@@ -109,6 +109,11 @@ class Settings(context: Context) {
         get() = p.getInt("autoVolumeStrength", 50)
         set(v) = p.edit().putInt("autoVolumeStrength", v).apply()
 
+    /** 訳す先の言語（targetLang）で話された声は、訳さず読み上げもしない。 */
+    var skipOwnLanguage: Boolean
+        get() = p.getBoolean("skipOwnLanguage", true)
+        set(v) = p.edit().putBoolean("skipOwnLanguage", v).apply()
+
     var voiceMode: VoiceMode
         get() = runCatching { VoiceMode.valueOf(p.getString("voiceMode", VoiceMode.MATCH_SPEAKER.name)!!) }.getOrDefault(VoiceMode.MATCH_SPEAKER)
         set(v) = p.edit().putString("voiceMode", v.name).apply()

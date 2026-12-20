@@ -18,6 +18,7 @@
 | モデル | 配布元 | ライセンス |
 |---|---|---|
 | Silero VAD | sherpa-onnx の配布物 | MIT |
+| Whisper tiny（sherpa-onnx 向けに変換したもの） | Hugging Face（csukuangfj/sherpa-onnx-whisper-tiny） | MIT（元のモデル、OpenAI） |
 | Cohere Transcribe 2 / 2 Nano（sherpa-onnx 向けに変換したもの） | Hugging Face | Apache License 2.0（元のモデル） |
 | PLaMo 3 Translate 0.8B / 2B（GGUF） | [Hugging Face（pfnet）](https://huggingface.co/pfnet/plamo-3-translate-0.8b-GGUF) | [PLaMo Community License](https://plamo.preferredai.jp/info/plamo-community-license-ja)（個人・非商用は無料。商用は登録などの条件あり） |
 
