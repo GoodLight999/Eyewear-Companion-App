@@ -1,9 +1,25 @@
 name: checks
 
-# 実機なしでできる試験（提案ごとに）。配布用の APK は build.yml が作る。
+# 実機なしでできる試験。配布用の APK は build.yml が作る。
+# 非公開リポジトリは Actions の時間が枠から引かれるので、
+# - 提案（PR）ごとには単体テストと Lint だけ（文書だけの変更では走らない）
+# - エミュレータの試験（約25分）は、手動で起動したときだけ（Actions の画面の「Run workflow」で emulator に印）
+# - 同じ提案に続けて押し込んだら、古い実行は取り消す
 on:
   pull_request:
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
   workflow_dispatch:
+    inputs:
+      emulator:
+        description: "エミュレータの試験も動かす（約25分）"
+        type: boolean
+        default: true
+
+concurrency:
+  group: checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -36,6 +52,7 @@ jobs:
           cat app/build/reports/lint-results-debug.txt || true
 
   emulator:
+    if: github.event_name == 'workflow_dispatch' && inputs.emulator
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

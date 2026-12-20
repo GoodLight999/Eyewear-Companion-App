@@ -1,10 +1,18 @@
 name: build
 
+# 配布用の署名つき APK。main に入ったときと、手動で起動したときだけ作る（非公開リポジトリは Actions の時間が枠から引かれるため）。
+# 提案（PR）ごとの確かめは checks.yml がする。文書だけの変更では作らない。
 on:
   push:
     branches: [main]
-  pull_request:
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
   workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
