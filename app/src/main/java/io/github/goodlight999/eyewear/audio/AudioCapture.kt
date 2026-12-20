@@ -9,12 +9,16 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import io.github.goodlight999.eyewear.GlassesMicMethod
 import io.github.goodlight999.eyewear.MicSource
 import io.github.goodlight999.eyewear.bt.HeadsetLink
 import kotlinx.coroutines.delay
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
 
 /**
  * 16kHz モノラルで録音して、512サンプル（32ms）ずつ float で渡す。
@@ -23,6 +27,10 @@ import kotlinx.coroutines.delay
  * - 音声認識モード: BluetoothHeadset.startVoiceRecognition。メガネのダブルタップへの正式な応えにもなる
  * - 通話経路: AudioManager.setCommunicationDevice で SCO を選ぶ
  * SCO はメガネの電池を余計に使うので、使い終わったらすぐ閉じる。
+ *
+ * 読み取りは専用の高優先スレッドで行い、[read] はその列から取り出す。
+ * 書き起こし・翻訳・読み上げの合成で CPU が混んでも、録音の取りこぼし（音の欠け）が起きないようにするため。
+ * 端末にエコーキャンセラーがあれば有効にする（スマホから鳴った音を拾いにくくする）。
  */
 class AudioCapture(private val context: Context, private val headset: HeadsetLink? = null) {
     private val am = context.getSystemService(AudioManager::class.java)
@@ -32,6 +40,13 @@ class AudioCapture(private val context: Context, private val headset: HeadsetLin
     private var selectedAddress = ""
 
     @Volatile private var running = false
+    private var reader: Thread? = null
+    private var aec: AcousticEchoCanceler? = null
+    /** 読み取りスレッドが詰めた 512 サンプルずつの列。約30秒ぶんまで。 */
+    private val frames = ArrayBlockingQueue<FloatArray>(QUEUE_FRAMES)
+    @Volatile private var startedAt = 0L
+    @Volatile private var framesRead = 0L
+    @Volatile private var droppedFrames = 0L
 
     val frameSize = 512
     val sampleRate = 16000
@@ -44,6 +59,22 @@ class AudioCapture(private val context: Context, private val headset: HeadsetLin
         private set
 
     val usingGlassesMic: Boolean get() = vrDevice != null || commSet
+
+    /** エコーキャンセラーを有効にできたか（診断と記録用） */
+    var echoCancel: Boolean = false
+        private set
+
+    /**
+     * 録音を始めてから取りこぼした音のおおよその長さ（ミリ秒）。
+     * 経過時間から見込んだ量より実際に読めた量が足りないぶんと、列があふれて捨てたぶんの合計。
+     */
+    val lostMs: Long
+        get() {
+            if (startedAt == 0L) return 0
+            val expected = (SystemClock.elapsedRealtime() - startedAt) * sampleRate / 1000
+            val behind = expected - framesRead * frameSize - SLACK_SAMPLES
+            return (behind.coerceAtLeast(0) + droppedFrames * frameSize) * 1000 / sampleRate
+        }
 
     /**
      * 録音を始める。GLASSES で開けなかったときは false ではなく、スマホのマイクで始めて
@@ -98,7 +129,8 @@ class AudioCapture(private val context: Context, private val headset: HeadsetLin
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                         .build()
                 )
-                .setBufferSizeInBytes(maxOf(minBuf, frameSize * 2 * 8))
+                // 2秒ぶん持つ（読み取りが一瞬遅れても欠けないように）
+                .setBufferSizeInBytes(maxOf(minBuf, sampleRate * 2 * 2))
                 .build()
         } catch (e: Exception) {
             Log.e(TAG, "AudioRecord init failed", e); closeGlassesMic(); return false
@@ -112,9 +144,18 @@ class AudioCapture(private val context: Context, private val headset: HeadsetLin
                     it.address.equals(selectedAddress, true) }
                 ?.let { rec.setPreferredDevice(it) }
         }
+        if (AcousticEchoCanceler.isAvailable()) {
+            aec = runCatching { AcousticEchoCanceler.create(rec.audioSessionId)?.apply { enabled = true } }.getOrNull()
+        }
+        echoCancel = aec?.enabled == true
         rec.startRecording()
         check(rec.recordingState == AudioRecord.RECORDSTATE_RECORDING)
+        frames.clear()
+        framesRead = 0
+        droppedFrames = 0
+        startedAt = SystemClock.elapsedRealtime()
         running = true
+        reader = Thread({ readLoop(rec) }, "eyewear-mic").apply { isDaemon = true; start() }
         // 開いてすぐの SCO は無音のことがあるので少し待つ
         if (usingGlassesMic) delay(300)
         return true
@@ -150,22 +191,46 @@ class AudioCapture(private val context: Context, private val headset: HeadsetLin
         }
     }
 
-    /** ブロッキングで1フレーム読む。止まっていれば null。 */
-    fun read(): FloatArray? {
-        val rec = record ?: return null
+    private fun readLoop(rec: AudioRecord) {
+        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
         val buf = ShortArray(frameSize)
-        var off = 0
-        while (off < frameSize && running) {
-            val n = rec.read(buf, off, frameSize - off)
-            if (n <= 0) return null
-            off += n
+        try {
+            while (running) {
+                var off = 0
+                while (off < frameSize && running) {
+                    val n = rec.read(buf, off, frameSize - off)
+                    if (n <= 0) { running = false; break }
+                    off += n
+                }
+                if (!running || off < frameSize) break
+                val frame = FloatArray(frameSize) { buf[it] / 32768f }
+                framesRead++
+                // 使う側が30秒も遅れたら、古い音から捨てる
+                while (!frames.offer(frame)) { frames.poll(); droppedFrames++ }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Recording stopped", e)
+            running = false
         }
-        if (!running) return null
-        return FloatArray(frameSize) { buf[it] / 32768f }
+    }
+
+    /** 1フレーム取り出す（届くまで待つ）。止まっていれば null。 */
+    fun read(): FloatArray? {
+        while (true) {
+            frames.poll(50, TimeUnit.MILLISECONDS)?.let { return it }
+            if (!running || record == null) return frames.poll()
+        }
     }
 
     fun stop() {
         running = false
+        reader?.let { runCatching { it.join(500) } }
+        reader = null
+        runCatching { aec?.release() }
+        aec = null
+        echoCancel = false
+        frames.clear()
+        startedAt = 0L
         record?.let {
             runCatching { it.stop() }
             it.release()
@@ -183,5 +248,10 @@ class AudioCapture(private val context: Context, private val headset: HeadsetLin
         vrDevice = null
     }
 
-    companion object { private const val TAG = "AudioCapture" }
+    companion object {
+        private const val TAG = "AudioCapture"
+        private const val QUEUE_FRAMES = 940 // 約30秒
+        /** 録音の開き始めの遅れと、AudioRecord の中に残っているぶん（2秒）を見込む */
+        private const val SLACK_SAMPLES = 16000L * 5 / 2
+    }
 }

@@ -304,6 +304,7 @@ private suspend fun micTest(context: Context, mic: MicSource, method: GlassesMic
         fun db(v: Double) = if (v <= 0) "-∞" else "%.1f".format(20 * log10(v))
         return "${cap.methodUsed}: 平均 ${db(rms)} dBFS、最大 ${db(peak.toDouble())} dBFS、開くまで ${openMs}ミリ秒" +
             (if (cap.scoOpenMs >= 0) "（経路 ${cap.scoOpenMs}ミリ秒）" else "") +
+            "、エコーキャンセラー${if (cap.echoCancel) "あり" else "なし"}、欠け ${cap.lostMs}ミリ秒" +
             if (rms < 0.0005) "。ほぼ無音です" else ""
     } finally {
         cap.stop()

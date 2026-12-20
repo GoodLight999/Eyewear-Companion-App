@@ -206,11 +206,28 @@ class CompanionService : LifecycleService() {
                 if (settings.translateMic == MicSource.GLASSES) {
                     AppState.add("マイク", if (cap.usingGlassesMic) "メガネ（${cap.methodUsed}）" else "メガネのマイクを開けず、スマホのマイクで聞いています")
                 }
+                AppState.add(
+                    "マイク",
+                    "${cap.methodUsed}、エコーキャンセラー${if (cap.echoCancel) "あり" else "なし"}" +
+                        if (settings.muteWhileSpeaking) "。読み上げ中は聞き取りを止める設定が入っています（読み上げ中の相手の声は捨てます）" else "",
+                )
                 AppState.setStatus("翻訳中: ${Languages.byPlamo(settings.sourceLang).label} → ${Languages.byPlamo(settings.targetLang).label}")
                 val worker = launch(Dispatchers.Default) { translateSegments(segments) }
+                var reportedLostMs = 0L
+                var lastCheck = android.os.SystemClock.elapsedRealtime()
                 try {
                     while (isActive) {
                         val frame = cap.read() ?: break
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (now - lastCheck >= 10_000) {
+                            lastCheck = now
+                            val lost = cap.lostMs
+                            // 0.3秒以上増えたときだけ書く（記録を埋めないように）
+                            if (lost - reportedLostMs >= 300) {
+                                AppState.add("録音", "音が合わせて約${"%.1f".format(lost / 1000f)}秒欠けました（端末が混んでいる可能性）")
+                                reportedLostMs = lost
+                            }
+                        }
                         // 話し声と自分の読み上げを除いた音で、周りの騒音を測る（読み上げの自動音量に使う）
                         Loudness.hear(frame, ignore = segmenter.inSpeech || speaker.speaking)
                         if (settings.muteWhileSpeaking && speaker.speaking) continue
