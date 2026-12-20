@@ -41,6 +41,13 @@ class SpeakerTest {
         assertEquals(enUsM, Speaker.pickVoice(all, Locale.US, enGbM, VoiceGender.MALE))
     }
 
+    @Test fun neverPicksNetworkOnlyVoices() {
+        val gbNet = voice("en-gb-x-rjs-network", Locale.UK, network = true)
+        // 国が合う声が通信専用なら、国が違っても端末内の声を選ぶ
+        assertEquals(enUsM, Speaker.pickVoice(listOf(gbNet, enUsM), Locale.UK, null, VoiceGender.MALE))
+        assertNull(Speaker.pickVoice(listOf(jaMNet), Locale.JAPANESE, null, VoiceGender.MALE))
+    }
+
     @Test fun skipsVoicesThatAreNotInstalled() {
         assertNull(Speaker.pickVoice(listOf(enUsF, enUsM), Locale.US, null, VoiceGender.FEMALE))
     }

@@ -139,19 +139,20 @@ class Speaker(context: Context, private val levelDb: () -> Float = { 0f }) {
 
         /**
          * 同じ言語の、端末に入っている声から [gender] のものを選ぶ。
-         * 国（地域）は、指定があればそれ、なければ標準の声と同じものを優先する。通信が要らない声を優先する。
+         * 国（地域）は、指定があればそれ、なければ標準の声と同じものを優先する。通信が要る声は使わない。
          */
         fun pickVoice(voices: Collection<Voice>, want: Locale, default: Voice?, gender: VoiceGender): Voice? {
             val country = want.country.ifEmpty { default?.locale?.country.orEmpty() }
+            // 翻訳は通信なしで使うので、通信が要る声は選ばない（なければ標準の声の高さを変える）
             val candidates = voices.filter { v ->
                 lang(v.locale) == lang(want) &&
+                    !v.isNetworkConnectionRequired &&
                     TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in v.features.orEmpty() &&
                     TtsVoices.genderOf(v.name) == gender
             }
             return candidates.sortedWith(
                 compareBy<Voice>(
                     { if (country.isNotEmpty() && !it.locale.country.equals(country, true)) 1 else 0 },
-                    { if (it.isNetworkConnectionRequired) 1 else 0 },
                     { -it.quality },
                     { it.name },
                 )
