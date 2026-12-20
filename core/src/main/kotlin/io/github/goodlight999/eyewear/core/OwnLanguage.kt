@@ -2,10 +2,7 @@ package io.github.goodlight999.eyewear.core
 
 /**
  * 「訳す先」の言語で話された声を訳さないための判断。
- *
- * 1. 声の言語を聞き分ける（アプリ側。Whisper tiny）。
- * 2. 訳す先の言語だと出たら、その言語で書き起こし直し、文字の種類で確かめる。
- * 3. 確かめても訳す先の言語らしければ、訳さず読み上げもしない。
+ * 書き起こし（相手の言葉を指定していても、話された言葉の文字で出ることが多い）の文字の種類で決める。
  */
 object OwnLanguage {
     /** 書き起こしの文字のうち、その言語の文字がこの割合以上なら「その言語らしい」とみなす。 */
@@ -53,7 +50,8 @@ object OwnLanguage {
         val cjkLetters = letters - latin + latinWords
         fun cjkShare(n: Int) = n.toFloat() / cjkLetters >= SCRIPT_SHARE
         return when (lang) {
-            "ja" -> cjkShare(kana + han)
+            // 仮名が1つもなければ日本語とはみなさない（中国語と分けるため）
+            "ja" -> cjkShare(kana + han) && kana > 0
             "zh" -> cjkShare(han) && kana == 0
             "ko" -> cjkShare(hangul)
             "el" -> share(greek)
@@ -64,12 +62,12 @@ object OwnLanguage {
     }
 
     /**
-     * 訳さずに飛ばすか。
-     * [heard] は聞き分けた言語、[ownText] は訳す先の言語で書き起こし直した文（できなかったら null）、[own] は訳す先の言語。
+     * 訳さずに飛ばすか。[text] は書き起こし、[own] は訳す先の言語、[source] は相手の言葉（どちらも ISO 639-1）。
+     * 訳す先の言語の文字が半分以上で、相手の言葉の文字とは言えないときだけ飛ばす。
+     * 文字の種類で分けられない組み合わせ（英語とフランス語など）では飛ばさない。
      */
-    fun shouldSkip(heard: String?, ownText: String?, own: String): Boolean {
-        if (heard == null || heard != own) return false
-        if (ownText == null) return true
-        return looksLike(ownText, own) != false
+    fun shouldSkip(text: String, own: String, source: String): Boolean {
+        if (own == source) return false
+        return looksLike(text, own) == true && looksLike(text, source) != true
     }
 }

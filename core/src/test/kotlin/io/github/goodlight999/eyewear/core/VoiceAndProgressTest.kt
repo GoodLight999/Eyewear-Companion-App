@@ -170,7 +170,8 @@ class OwnLanguageTest {
     @Test
     fun japaneseTextLooksJapanese() {
         assertEquals(true, OwnLanguage.looksLike("今日はいい天気ですね。", "ja"))
-        assertEquals(true, OwnLanguage.looksLike("了解。", "ja"))
+        // 仮名のない文は中国語と区別できないので、日本語とはみなさない
+        assertEquals(false, OwnLanguage.looksLike("了解。", "ja"))
         assertEquals(true, OwnLanguage.looksLike("それはiPhoneの話？", "ja"))
     }
 
@@ -200,14 +201,22 @@ class OwnLanguageTest {
     }
 
     @Test
-    fun skipOnlyWhenHeardAsOwnAndTextAgrees() {
-        assertTrue(OwnLanguage.shouldSkip("ja", "そうですね", "ja"))
-        assertFalse(OwnLanguage.shouldSkip("en", "そうですね", "ja"))
-        assertFalse(OwnLanguage.shouldSkip(null, "そうですね", "ja"))
-        // 聞き分けは日本語でも、書き起こすと英字ばかりなら訳す
-        assertFalse(OwnLanguage.shouldSkip("ja", "Okay, let's go.", "ja"))
-        // 書き起こしが空や数字だけなら、聞き分けに従って飛ばす
-        assertTrue(OwnLanguage.shouldSkip("ja", "", "ja"))
-        assertTrue(OwnLanguage.shouldSkip("ja", null, "ja"))
+    fun skipJapaneseTranscriptsWhileTranslatingEnglish() {
+        // 実機の記録から: 英語を指定していても、日本語で話すと日本語の文字で出る
+        assertTrue(OwnLanguage.shouldSkip("Soんな感じなんだね。", "ja", "en"))
+        assertTrue(OwnLanguage.shouldSkip("Copy, 作ってもらった気がするんだけど、", "ja", "en"))
+        assertTrue(OwnLanguage.shouldSkip("やっぱり意外と日本語として読み取られてる気がするな書き残しの状態ですでに", "ja", "en"))
+        assertFalse(OwnLanguage.shouldSkip("Mike Test.", "ja", "en"))
+        assertFalse(OwnLanguage.shouldSkip("Close Due It.", "ja", "en"))
+        assertFalse(OwnLanguage.shouldSkip("", "ja", "en"))
+    }
+
+    @Test
+    fun neverSkipWhenScriptsCannotTellTheLanguagesApart() {
+        // 中国語を日本語に訳すとき、中国語の文は飛ばさない
+        assertFalse(OwnLanguage.shouldSkip("我们走吧", "ja", "zh"))
+        // 英語をフランス語に訳すときは、文字では分けられないので飛ばさない
+        assertFalse(OwnLanguage.shouldSkip("Bonjour à tous", "fr", "en"))
+        assertFalse(OwnLanguage.shouldSkip("そうですね", "ja", "ja"))
     }
 }
