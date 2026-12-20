@@ -12,7 +12,9 @@ android {
         applicationId = "io.github.goodlight999.eyewear"
         minSdk = 31
         targetSdk = 35
-        versionCode = providers.environmentVariable("GITHUB_RUN_NUMBER").orNull?.toInt()?.plus(1) ?: 1
+        // ビルドの実行番号に 1000 を足す。リポジトリを移して実行番号が振り直されても、
+        // 前のリポジトリの版（最後は 37）より小さくならないように（小さいと上書きで入らない）
+        versionCode = providers.environmentVariable("GITHUB_RUN_NUMBER").orNull?.toInt()?.plus(1000) ?: 1
         versionName = "0.1.0"
         ndk {
             // HONOR 400 Pro（Snapdragon 8 Gen 3）向け。64bit Arm のみ。
