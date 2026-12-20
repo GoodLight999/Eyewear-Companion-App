@@ -40,6 +40,14 @@ enum class SppChannel(val label: String) {
     CH16("16番に直接"),
 }
 
+/** 訳を読み上げる声の選び方。 */
+enum class VoiceMode(val label: String) {
+    MATCH_SPEAKER("話している人の声に合わせる"),
+    FEMALE("いつも女性の声"),
+    MALE("いつも男性の声"),
+    ENGINE_DEFAULT("端末の標準の声"),
+}
+
 class Settings(context: Context) {
     private val p: SharedPreferences = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
@@ -80,6 +88,30 @@ class Settings(context: Context) {
     var speakTranslation: Boolean
         get() = p.getBoolean("speakTranslation", true)
         set(v) = p.edit().putBoolean("speakTranslation", v).apply()
+
+    /** 読み上げの音量（％）。100 で端末のメディア音量のまま、200 まで持ち上げられる。 */
+    var speechVolume: Int
+        get() = p.getInt("speechVolume", 100)
+        set(v) = p.edit().putInt("speechVolume", v).apply()
+
+    /** 訳を読み上げる速さ（％）。100 が端末の標準。 */
+    var speechRate: Int
+        get() = p.getInt("speechRate", 120)
+        set(v) = p.edit().putInt("speechRate", v).apply()
+
+    /** 周りの騒音に合わせて読み上げを大きくするか */
+    var autoVolume: Boolean
+        get() = p.getBoolean("autoVolume", true)
+        set(v) = p.edit().putBoolean("autoVolume", v).apply()
+
+    /** 騒音に合わせる強さ（％）。100 でうるさい場所なら最大 +12dB */
+    var autoVolumeStrength: Int
+        get() = p.getInt("autoVolumeStrength", 50)
+        set(v) = p.edit().putInt("autoVolumeStrength", v).apply()
+
+    var voiceMode: VoiceMode
+        get() = runCatching { VoiceMode.valueOf(p.getString("voiceMode", VoiceMode.MATCH_SPEAKER.name)!!) }.getOrDefault(VoiceMode.MATCH_SPEAKER)
+        set(v) = p.edit().putString("voiceMode", v.name).apply()
 
     /** 読み上げ中は翻訳用の録音を止めるか（自分の読み上げ音を拾う場合に） */
     var muteWhileSpeaking: Boolean

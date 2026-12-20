@@ -1,9 +1,25 @@
 name: checks
 
-# 実機なしでできる試験（提案ごとに）。配布用の APK は build.yml が作る。
+# 実機なしでできる試験。配布用の APK は build.yml が作る。
+# 非公開リポジトリは Actions の時間が枠から引かれるので、
+# - 提案（PR）ごとには単体テストと Lint だけ（文書だけの変更では走らない）
+# - エミュレータの試験（約25分）は、手動で起動したときだけ（Actions の画面の「Run workflow」で emulator に印）
+# - 同じ提案に続けて押し込んだら、古い実行は取り消す
 on:
   pull_request:
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
   workflow_dispatch:
+    inputs:
+      emulator:
+        description: "エミュレータの試験も動かす（約25分）"
+        type: boolean
+        default: true
+
+concurrency:
+  group: checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -36,6 +52,7 @@ jobs:
           cat app/build/reports/lint-results-debug.txt || true
 
   emulator:
+    if: github.event_name == 'workflow_dispatch' && inputs.emulator
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -71,5 +88,23 @@ jobs:
           disable-animations: true
           disk-size: 4096M
           script: |
-            ./gradlew --no-daemon -Peyewear.extraAbi=x86_64 :app:connectedDebugAndroidTest || (adb logcat -d -b crash; adb logcat -d | grep -iE "eyewear|AndroidRuntime|ForegroundService|AudioRecord" | tail -200; python3 scripts/print-test-results.py app/build/outputs/androidTest-results; exit 1)
+            ./gradlew --no-daemon -Peyewear.extraAbi=x86_64 :app:connectedDebugAndroidTest || touch /tmp/android-tests-failed
+            adb pull /sdcard/Download/eyewear-shots shots || true
             python3 scripts/print-test-results.py app/build/outputs/androidTest-results
+            test ! -f /tmp/android-tests-failed || (adb logcat -d -b crash; adb logcat -d | grep -iE "eyewear|AndroidRuntime|ForegroundService|AudioRecord|TestRunner" | tail -300; exit 1)
+      - name: 画面写真を一覧にまとめて記録にも出す
+        if: always()
+        run: |
+          test -d shots || exit 0
+          python3 -m pip install --quiet pillow
+          python3 scripts/contact-sheets.py shots sheets
+      - name: 画面写真を残す（ライト・ダーク・大きい文字・横向き）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-screens
+          path: |
+            shots/
+            sheets/
+          retention-days: 7
+          if-no-files-found: ignore

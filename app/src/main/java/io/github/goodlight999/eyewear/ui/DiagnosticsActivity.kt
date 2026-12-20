@@ -13,6 +13,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -82,6 +84,7 @@ class DiagnosticsActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DiagnosticsScreen(settings: Settings) {
     val context = LocalContext.current
@@ -130,7 +133,7 @@ private fun DiagnosticsScreen(settings: Settings) {
             )
             val inputs = log.filter { it.kind == "入力" }.takeLast(12)
             for (l in inputs) Text("${l.time}  ${l.text}", fontSize = 13.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 OutlinedButton(onClick = { job("音声コマンドの受け先") { voiceCommandHandlers(context).forEach(::say) } }) {
                     Text("受け先を調べる")
                 }
@@ -147,7 +150,7 @@ private fun DiagnosticsScreen(settings: Settings) {
             }
             Text("3秒ずつ録って、音の大きさとマイクが開くまでの時間を測ります。録っているあいだ話してください。", fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 OutlinedButton(enabled = !busy, onClick = { job("スマホのマイク") { say(micTest(context, MicSource.PHONE, GlassesMicMethod.AUTO, settings)) } }) {
                     Text("スマホ")
                 }
@@ -161,7 +164,7 @@ private fun DiagnosticsScreen(settings: Settings) {
 
         item { Section("3. メガネの制御経路（生データ）") }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 OutlinedButton(enabled = !glasses.busy, onClick = { GlassesController.readAll(context, detail = true) }) { Text("読む（${settings.glassesProfile.name}）") }
                 TextButton(onClick = { GlassesController.clearRaw() }) { Text("消す") }
             }

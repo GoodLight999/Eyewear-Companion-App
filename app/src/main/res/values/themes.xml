@@ -1,13 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Eyewear" parent="android:Theme.Material.NoActionBar">
+    <!-- 明るい表示。ダークは values-night 側。Compose が描く前の一瞬も同じ下地の色にする -->
+    <style name="Theme.Eyewear" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/eyewear_background</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
+        <!-- 端末側の「アプリを強制的にダークにする」機能で色が反転して崩れないように、自前で色を持つ -->
+        <item name="android:forceDarkAllowed">false</item>
     </style>
     <style name="Theme.Eyewear.Transparent" parent="android:Theme.Translucent.NoTitleBar">
         <item name="android:windowNoTitle">true</item>
         <item name="android:windowBackground">@android:color/transparent</item>
         <item name="android:windowIsTranslucent">true</item>
         <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:forceDarkAllowed">false</item>
     </style>
 </resources>
