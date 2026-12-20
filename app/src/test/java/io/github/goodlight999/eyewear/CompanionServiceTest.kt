@@ -25,7 +25,7 @@ class CompanionServiceTest {
 
     @Before fun setUp() {
         app = ApplicationProvider.getApplicationContext()
-        shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+        shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS)
         AppState.clear()
         AppState.setMode(Mode.IDLE)
     }
@@ -73,6 +73,18 @@ class CompanionServiceTest {
         start(CompanionService.ACTION_SEND_TEXT) { putExtra(CompanionService.EXTRA_TEXT, "クロード、テスト") }
         waitFor("受け渡しの記録") { AppState.log.value.any { it.kind == "受け渡し" } }
         waitFor("待機に戻る") { AppState.mode.value == Mode.IDLE }
+    }
+
+    @Test fun notificationFollowsTheStateAfterTranslationStops() {
+        start(CompanionService.ACTION_TRANSLATE_START)
+        controller!!.withIntent(Intent(app, CompanionService::class.java).setAction(CompanionService.ACTION_TRANSLATE_STOP)).startCommand(0, 2)
+        val nm = app.getSystemService(android.app.NotificationManager::class.java)
+        fun shown() = shadowOf(nm).allNotifications.lastOrNull()
+        waitFor("通知が待機中になる") {
+            val n = shown() ?: return@waitFor false
+            n.extras.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString() == "待機中" &&
+                n.actions?.any { it.title == "翻訳を始める" } == true
+        }
     }
 
     @Test fun quitStopsEverything() {
