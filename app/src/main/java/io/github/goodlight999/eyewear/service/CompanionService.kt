@@ -56,6 +56,8 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -113,6 +115,13 @@ class CompanionService : LifecycleService() {
         router.extraNames = settings.extraNamesMap()
         setupMediaSession()
         running = this
+        // 通知の文言は、いまの状態（翻訳中・待機中など）にいつも合わせる。
+        // 通知を出し直すのは起動の命令を受けたときだけだったので、翻訳を止めても「翻訳中」が残っていた
+        scope.launch {
+            combine(AppState.status, AppState.mode) { s, m -> s to m }
+                .distinctUntilChanged()
+                .collect { updateNotification() }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -163,6 +172,7 @@ class CompanionService : LifecycleService() {
 
     private fun startTranslation() {
         translationRequested = true
+        updateNotification()
         if (translateJob != null || agentJob != null) return
         voiceGuess.reset()
         Loudness.reset()
@@ -303,6 +313,7 @@ class CompanionService : LifecycleService() {
 
     private fun stopTranslation() {
         translationRequested = false
+        updateNotification()
         pauseTranslation()
         if (agentJob == null) {
             speaker.stop()
@@ -624,26 +635,38 @@ class CompanionService : LifecycleService() {
     }
 
     private fun goForeground() {
+        ServiceCompat.startForeground(
+            this, NOTIFICATION_ID, buildNotification(),
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+        )
+    }
+
+    /** 前景サービスの通知を、いまの状態で出し直す（同じ番号なので置き換わる）。 */
+    private fun updateNotification() {
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) return
+        runCatching { getSystemService(android.app.NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification()) }
+    }
+
+    private fun buildNotification(): Notification {
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
         )
         fun action(a: String, req: Int) = PendingIntent.getService(
             this, req, Intent(this, CompanionService::class.java).setAction(a), PendingIntent.FLAG_IMMUTABLE,
         )
-        val n: Notification = NotificationCompat.Builder(this, EyewearApp.CH_SERVICE)
+        return NotificationCompat.Builder(this, EyewearApp.CH_SERVICE)
             .setSmallIcon(R.drawable.ic_launcher)
             .setContentTitle("Eyewear Companion")
             .setContentText(AppState.status.value.ifBlank { "待機中" })
             .setContentIntent(open)
             .setOngoing(true)
-            .addAction(0, "翻訳", action(ACTION_TRANSLATE_TOGGLE, 1))
+            .setOnlyAlertOnce(true)
+            .addAction(0, if (translationRequested) "翻訳を止める" else "翻訳を始める", action(ACTION_TRANSLATE_TOGGLE, 1))
             .addAction(0, "エージェント", action(ACTION_AGENT, 2))
             .addAction(0, "終了", action(ACTION_QUIT, 3))
             .build()
-        ServiceCompat.startForeground(
-            this, NOTIFICATION_ID, n,
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-        )
     }
 
     companion object {
