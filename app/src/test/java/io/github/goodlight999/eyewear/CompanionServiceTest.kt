@@ -94,4 +94,16 @@ class CompanionServiceTest {
         waitFor("待機に戻る") { AppState.mode.value == Mode.IDLE }
         assertEquals(Mode.IDLE, AppState.mode.value)
     }
+
+    @Test fun noNotificationIsLeftAfterQuit() {
+        start(CompanionService.ACTION_TRANSLATE_START)
+        val c = controller!!
+        c.withIntent(Intent(app, CompanionService::class.java).setAction(CompanionService.ACTION_QUIT)).startCommand(0, 2)
+        c.destroy()
+        controller = null
+        idle()
+        val nm = app.getSystemService(android.app.NotificationManager::class.java)
+        assertEquals("終了後に残った通知: ${shadowOf(nm).allNotifications.map { it.extras.getCharSequence(android.app.Notification.EXTRA_TEXT) }}",
+            0, shadowOf(nm).allNotifications.size)
+    }
 }

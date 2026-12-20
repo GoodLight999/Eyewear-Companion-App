@@ -130,6 +130,7 @@ class CompanionService : LifecycleService() {
             goForeground()
         } catch (e: RuntimeException) {
             AppState.add("起動失敗", e.message ?: "マイクの権限を確認してください")
+            tearingDown = true
             stopSelf()
             return START_NOT_STICKY
         }
@@ -142,15 +143,18 @@ class CompanionService : LifecycleService() {
                 val text = intent.getStringExtra(EXTRA_TEXT).orEmpty()
                 if (text.isNotBlank()) startAgent(text = text)
             }
-            ACTION_QUIT -> { stopEverything(); stopSelf() }
+            ACTION_QUIT -> { tearingDown = true; stopEverything(); stopSelf() }
             else -> {}
         }
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
+        // 終わり始めたら通知は出し直さない。サービスが止まったあとに出すと、消せない「翻訳中」だけが残る
+        tearingDown = true
         stopEverything()
         scope.cancel()
+        runCatching { getSystemService(android.app.NotificationManager::class.java).cancel(NOTIFICATION_ID) }
         session?.release()
         // cancel() は JNI の終了を待たない。全子ジョブの完了後にだけ解放する。
         lifetime.invokeOnCompletion {
@@ -641,8 +645,12 @@ class CompanionService : LifecycleService() {
         )
     }
 
+    /** 終了の途中か。立っている間は通知を出し直さない。 */
+    @Volatile private var tearingDown = false
+
     /** 前景サービスの通知を、いまの状態で出し直す（同じ番号なので置き換わる）。 */
     private fun updateNotification() {
+        if (tearingDown) return
         if (android.os.Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
         ) return
