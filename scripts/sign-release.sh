@@ -17,6 +17,7 @@ fingerprint=$(keytool -exportcert -alias eyewear -keystore "$tmp/key.p12" -store
   -storepass:file "$tmp/password" | sha256sum | cut -d' ' -f1)
 if [[ "$fingerprint" != "$expected" ]]; then
   echo "登録された証明書が想定と違います。配布を中止しました。" >&2
+  echo "登録された証明書の SHA-256: ${fingerprint:-（読めませんでした）}" >&2
   exit 1
 fi
 signer=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
