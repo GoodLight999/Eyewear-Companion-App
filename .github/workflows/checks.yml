@@ -71,5 +71,15 @@ jobs:
           disable-animations: true
           disk-size: 4096M
           script: |
-            ./gradlew --no-daemon -Peyewear.extraAbi=x86_64 :app:connectedDebugAndroidTest || (adb logcat -d -b crash; adb logcat -d | grep -iE "eyewear|AndroidRuntime|ForegroundService|AudioRecord" | tail -200; python3 scripts/print-test-results.py app/build/outputs/androidTest-results; exit 1)
+            ./gradlew --no-daemon -Peyewear.extraAbi=x86_64 :app:connectedDebugAndroidTest || touch /tmp/android-tests-failed
+            adb pull /sdcard/Download/eyewear-shots shots || true
             python3 scripts/print-test-results.py app/build/outputs/androidTest-results
+            test ! -f /tmp/android-tests-failed || (adb logcat -d -b crash; adb logcat -d | grep -iE "eyewear|AndroidRuntime|ForegroundService|AudioRecord|TestRunner" | tail -300; exit 1)
+      - name: 画面写真を残す（ライト・ダーク・大きい文字・横向き）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-screens
+          path: shots/
+          retention-days: 7
+          if-no-files-found: ignore

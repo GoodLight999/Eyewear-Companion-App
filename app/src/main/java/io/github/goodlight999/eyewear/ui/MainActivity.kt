@@ -12,6 +12,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,7 +26,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Slider
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -36,13 +40,17 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,25 +70,40 @@ import io.github.goodlight999.eyewear.core.AgentTarget
 import io.github.goodlight999.eyewear.core.Languages
 import io.github.goodlight999.eyewear.core.PlamoPrompt
 import io.github.goodlight999.eyewear.model.ModelCatalog
-import io.github.goodlight999.eyewear.model.ModelManager
+import io.github.goodlight999.eyewear.model.ModelJobs
 import io.github.goodlight999.eyewear.model.ModelSpec
+import io.github.goodlight999.eyewear.VoiceMode
+import io.github.goodlight999.eyewear.core.ModelStatus
+import io.github.goodlight999.eyewear.core.VoiceGender
+import io.github.goodlight999.eyewear.util.Speaker
+import kotlin.math.roundToInt
 import io.github.goodlight999.eyewear.service.CompanionService
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
-    private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
+    private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        // Termux が入っていないと Termux の権限は必ず「なし」で返るので、知らせの対象から外す
+        val denied = result.filterValues { !it }.keys - TermuxBridge.PERMISSION
+        if (denied.isEmpty()) return@registerForActivityResult
+        // 2回断ると Android はもう尋ねてくれないので、アプリの設定画面から許可してもらう
+        val blocked = denied.filter { !shouldShowRequestPermissionRationale(it) }
+        AppState.add(
+            "権限",
+            if (blocked.isNotEmpty()) "許可されていない権限があります。「アプリの設定を開く」から許可してください"
+            else "許可されていない権限があります",
+        )
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // この画面で音量ボタンを押したら、読み上げと同じメディア音量が変わるように
+        volumeControlStream = android.media.AudioManager.STREAM_MUSIC
         val settings = Settings(this)
-        val models = ModelManager(this)
         setContent {
             EyewearTheme {
                 MainScreen(
                     settings = settings,
-                    models = models,
                     askPermissions = {
                         permissions.launch(
                             arrayOf(
@@ -105,16 +128,32 @@ private fun automationEnabled(context: Context): Boolean {
     return enabled.split(':').any { it.equals(me, ignoreCase = true) }
 }
 
+private fun granted(context: Context, permission: String) =
+    context.checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MainScreen(settings: Settings, models: ModelManager, askPermissions: () -> Unit) {
+private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
     val context = LocalContext.current
     val mode by AppState.mode.collectAsState()
     val status by AppState.status.collectAsState()
     val log by AppState.log.collectAsState()
-    val scope = rememberCoroutineScope()
-    val checkingModels = remember { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
+    val modelStatus by ModelJobs.status.collectAsState()
+    val modelBusy by ModelJobs.busy.collectAsState()
     var tick by remember { mutableIntStateOf(0) }
-    LaunchedEffect(Unit) { while (true) { delay(1000); tick++ } }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    // 画面が見えているあいだだけ、1秒ごとに取得の状況と権限を読み直す（裏に回ったら止める）
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                ModelJobs.refresh(context)
+                tick++
+                delay(1000)
+            }
+        }
+    }
+    val speaker = remember { Speaker(context) { settings.speechVolume } }
+    DisposableEffect(Unit) { onDispose { speaker.release() } }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 20.dp),
@@ -135,7 +174,7 @@ private fun MainScreen(settings: Settings, models: ModelManager, askPermissions:
         }
 
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Button(onClick = {
                     CompanionService.send(
                         context,
@@ -162,6 +201,21 @@ private fun MainScreen(settings: Settings, models: ModelManager, askPermissions:
             ) { settings.form = it }
             Choice("翻訳で聞くマイク", MicSource.entries.map { it.label to it }, settings.translateMic) { settings.translateMic = it }
             Toggle("訳をメガネで読み上げる", settings.speakTranslation) { settings.speakTranslation = it }
+            Choice("読み上げる声", VoiceMode.entries.map { it.label to it }, settings.voiceMode) { settings.voiceMode = it }
+            VolumeSlider(settings.speechVolume) { settings.speechVolume = it }
+            TextButton(onClick = {
+                val sample = mapOf("ja" to "これは読み上げの試しです。", "en" to "This is a test of the voice.")
+                val lang = settings.targetLang
+                val gender = when (settings.voiceMode) {
+                    VoiceMode.MALE -> VoiceGender.MALE
+                    VoiceMode.ENGINE_DEFAULT -> null
+                    else -> VoiceGender.FEMALE
+                }
+                speaker.speak(sample[lang] ?: sample.getValue("en"), if (lang in sample) lang else "en", flush = true, gender = gender)
+                if (settings.voiceMode == VoiceMode.MATCH_SPEAKER) {
+                    AppState.add("読み上げ", "話している人に合わせる設定では、声の高さから女性・男性の声を選びます（試しは女性の声）")
+                }
+            }) { Text("読み上げを試す") }
             Toggle("読み上げ中は聞き取りを止める", settings.muteWhileSpeaking) { settings.muteWhileSpeaking = it }
             NumberField("前の訳をいくつ参考にするか", settings.historyTurns) { settings.historyTurns = it.coerceIn(0, 8) }
             TextArea("場面の説明（任意）", settings.context) { settings.context = it }
@@ -199,28 +253,46 @@ private fun MainScreen(settings: Settings, models: ModelManager, askPermissions:
 
 
         item { Section("モデル（端末に保存）") }
-        items(ModelCatalog.ALL, key = { it.id }) { spec ->
-            // 行が画面外に出ても、取得の確認と登録は続ける。
-            ModelRow(models, spec, tick, checkingModels.containsKey(spec.id)) {
-                if (checkingModels.put(spec.id, true) == null) {
-                    scope.launch {
-                        try {
-                            models.download(spec, wifiOnly = true).forEach { AppState.add("モデル", it) }
-                        } catch (e: kotlinx.coroutines.CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            AppState.add("取得失敗", e.message.orEmpty())
-                        } finally {
-                            checkingModels.remove(spec.id)
-                        }
-                    }
+        item {
+            val selected = listOfNotNull(
+                ModelCatalog.VAD,
+                ModelCatalog.byId(settings.translateAsrModel),
+                ModelCatalog.byId(settings.translatorModel),
+                ModelCatalog.byId(settings.agentAsrModel),
+            )
+            val downloading = ModelCatalog.ALL.filter { modelStatus[it.id] is ModelStatus.Downloading }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(onClick = {
+                    val n = ModelJobs.downloadAll(context, selected)
+                    AppState.add("モデル", if (n == 0) "選んでいるモデルはどれも保存済みか取得中です" else "選んでいるモデル${n}件の取得を頼みました")
+                }) { Text("選んでいるモデルをまとめて取得") }
+                if (downloading.isNotEmpty()) {
+                    var confirm by remember { mutableStateOf(false) }
+                    TextButton(onClick = { confirm = true }) { Text("取得中をすべて取り消す") }
+                    if (confirm) Confirm(
+                        "取得中の${downloading.size}件をすべて取り消しますか？",
+                        "終わったファイルは残り、途中のファイルは消えます。",
+                        "取り消す", { confirm = false },
+                    ) { confirm = false; downloading.forEach { ModelJobs.cancel(context, it) } }
                 }
             }
+            Text(
+                "取得は Wi-Fi のときだけ進みます。画面を閉じても続き、終わると通知に出ます。",
+                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        items(ModelCatalog.ALL, key = { it.id }) { spec ->
+            ModelRow(spec, modelStatus[spec.id], modelBusy[spec.id])
         }
         item {
-            Choice("翻訳の書き起こし", ModelCatalog.ASR.map { it.label to it.id }, settings.translateAsrModel) { settings.translateAsrModel = it }
-            Choice("エージェントの書き起こし", ModelCatalog.ASR.map { it.label to it.id }, settings.agentAsrModel) { settings.agentAsrModel = it }
-            Choice("翻訳モデル", ModelCatalog.TRANSLATORS.map { it.label to it.id }, settings.translatorModel) { settings.translatorModel = it }
+            fun named(list: List<ModelSpec>) = list.map { "${it.label}${shortStatus(modelStatus[it.id])}" to it.id }
+            Choice("翻訳の書き起こし", named(ModelCatalog.ASR), settings.translateAsrModel) { settings.translateAsrModel = it }
+            Choice("エージェントの書き起こし", named(ModelCatalog.ASR), settings.agentAsrModel) { settings.agentAsrModel = it }
+            Choice("翻訳モデル", named(ModelCatalog.TRANSLATORS), settings.translatorModel) { settings.translatorModel = it }
+            Text(
+                "選んだモデルがまだ使えないときは、同じ種類で保存済みのものを使って翻訳を始めます。",
+                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             NumberField("書き起こしのスレッド数", settings.asrThreads) { settings.asrThreads = it.coerceIn(1, 8) }
             NumberField("翻訳のスレッド数", settings.llmThreads) { settings.llmThreads = it.coerceIn(1, 8) }
             NumberField("エージェント用モデルを外すまでの分（0で外さない）", settings.unloadAgentAsrAfterMin) {
@@ -233,7 +305,21 @@ private fun MainScreen(settings: Settings, models: ModelManager, askPermissions:
             val auto = automationEnabled(context).also { tick }
             val termux = TermuxBridge.installed(context)
             val termuxOk = TermuxBridge.permitted(context).also { tick }
-            SetupRow("マイク・通知・Termux の権限", "許可する") { askPermissions() }
+            val micOk = granted(context, Manifest.permission.RECORD_AUDIO).also { tick }
+            val notifyOk = granted(context, Manifest.permission.POST_NOTIFICATIONS).also { tick }
+            val btOk = granted(context, Manifest.permission.BLUETOOTH_CONNECT).also { tick }
+            SetupRow(
+                if (micOk && notifyOk && btOk) "マイク・通知・Bluetooth: 許可済み"
+                else "マイク・通知・Bluetooth: " + listOfNotNull(
+                    "マイク".takeIf { !micOk }, "通知".takeIf { !notifyOk }, "Bluetooth".takeIf { !btOk },
+                ).joinToString("・") + "がまだ",
+                "許可する",
+            ) { askPermissions() }
+            SetupRow("許可を断ったあと、もう尋ねられないとき", "アプリの設定を開く") {
+                context.startActivity(
+                    Intent(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+                )
+            }
             SetupRow(if (auto) "自動操作: 有効" else "自動操作: 無効（ユーザー補助で有効に）", "設定を開く") {
                 context.startActivity(Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS))
             }
@@ -244,7 +330,11 @@ private fun MainScreen(settings: Settings, models: ModelManager, askPermissions:
             SetupRow("電池の最適化から外す（MagicOS で止められないように）", "設定を開く") {
                 context.startActivity(Intent(AndroidSettings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
             }
-            SetupRow("他のアプリの上に表示（渡すだけの経路で直接開くため）", "設定を開く") {
+            val overlay = AndroidSettings.canDrawOverlays(context).also { tick }
+            SetupRow(
+                "他のアプリの上に表示: ${if (overlay) "許可済み" else "まだ"}（渡すだけの経路で直接開くため）",
+                "設定を開く",
+            ) {
                 context.startActivity(
                     Intent(AndroidSettings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
                 )
@@ -274,7 +364,7 @@ private fun MainScreen(settings: Settings, models: ModelManager, askPermissions:
 
 @Composable
 private fun TypedCommand(context: Context, mode: Mode) {
-    var text by remember { mutableStateOf("") }
+    var text by rememberSaveable { mutableStateOf("") }
     Row(verticalAlignment = Alignment.CenterVertically) {
         OutlinedTextField(
             value = text, onValueChange = { text = it },
@@ -299,28 +389,88 @@ internal fun Section(title: String) {
     }
 }
 
+private fun shortStatus(st: ModelStatus?): String = when (st) {
+    is ModelStatus.Ready -> "（保存済み）"
+    is ModelStatus.Downloading -> "（取得中 ${(st.fraction * 100).toInt()}%）"
+    is ModelStatus.Failed -> "（取得に失敗）"
+    else -> ""
+}
+
+/**
+ * モデル1つの行。右のボタンは「取得」だけで、取り消しと削除は左下に分けて置き、確かめてから行う
+ * （「取得」を続けて押しても、取り消しや削除に当たらないように）。
+ */
 @Composable
-internal fun ModelRow(models: ModelManager, spec: ModelSpec, tick: Int, checking: Boolean, onDownload: () -> Unit) {
-    val ready = models.isReady(spec).also { tick }
-    val progress = models.progress(spec).also { tick }
+internal fun ModelRow(spec: ModelSpec, status: ModelStatus?, busy: String?) {
+    val context = LocalContext.current
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    var confirm by remember { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(spec.label)
                 Text(
-                    if (ready) "保存済み（${models.usedBytes(spec) / 1_000_000}MB）" else spec.note,
-                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    when (status) {
+                        is ModelStatus.Ready -> "保存済み（${status.bytes / 1_000_000}MB）"
+                        is ModelStatus.Downloading -> "取得中 ${(status.fraction * 100).toInt()}%" + (status.note?.let { "・$it" } ?: "")
+                        is ModelStatus.Failed -> "取得に失敗しました: ${status.reason}"
+                        null -> "確認しています"
+                        else -> spec.note
+                    },
+                    fontSize = 12.sp,
+                    color = if (status is ModelStatus.Failed) MaterialTheme.colorScheme.error else muted,
                 )
             }
-            when {
-                progress != null -> Text("${(progress * 100).toInt()}%")
-                ready -> TextButton(onClick = { models.delete(spec) }) { Text("消す") }
-                else -> TextButton(enabled = !checking, onClick = onDownload) {
-                    Text(if (checking) "確認中" else "取得")
+            val canGet = status is ModelStatus.Absent || status is ModelStatus.Failed
+            if (status !is ModelStatus.Ready && status !is ModelStatus.Downloading) {
+                TextButton(enabled = busy == null && canGet, onClick = { ModelJobs.download(context, spec) }) {
+                    Text(busy ?: if (status is ModelStatus.Failed) "もう一度取得" else "取得")
                 }
+            } else if (busy != null) {
+                Text(busy, fontSize = 12.sp, color = muted)
             }
         }
-        if (progress != null) LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+        if (status is ModelStatus.Downloading) {
+            LinearProgressIndicator(progress = { status.fraction }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+            TextButton(enabled = busy == null, onClick = { confirm = "cancel" }) { Text("取得を取り消す") }
+        }
+        if (status is ModelStatus.Ready) {
+            TextButton(enabled = busy == null, onClick = { confirm = "delete" }) { Text("端末から消す") }
+        }
+    }
+    when (confirm) {
+        "cancel" -> Confirm("${spec.label} の取得を取り消しますか？", "終わったファイルは残り、途中のファイルは消えます。", "取り消す", { confirm = null }) {
+            confirm = null; ModelJobs.cancel(context, spec)
+        }
+        "delete" -> Confirm("${spec.label} を端末から消しますか？", "使うにはもう一度取得が必要です。", "消す", { confirm = null }) {
+            confirm = null; ModelJobs.delete(context, spec)
+        }
+    }
+}
+
+@Composable
+internal fun Confirm(title: String, body: String, ok: String, dismiss: () -> Unit, onOk: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text(title) },
+        text = { Text(body) },
+        confirmButton = { TextButton(onClick = onOk) { Text(ok) } },
+        dismissButton = { TextButton(onClick = dismiss) { Text("やめる") } },
+    )
+}
+
+@Composable
+internal fun VolumeSlider(initial: Int, onChange: (Int) -> Unit) {
+    var v by remember { mutableIntStateOf(initial.coerceIn(0, Speaker.MAX_VOLUME)) }
+    Column(Modifier.fillMaxWidth()) {
+        Text("読み上げの音量: $v%（100% で端末のメディア音量のまま）")
+        Slider(
+            value = v.toFloat(),
+            onValueChange = { v = (it / 10).roundToInt() * 10 },
+            onValueChangeFinished = { onChange(v) },
+            valueRange = 0f..Speaker.MAX_VOLUME.toFloat(),
+            steps = Speaker.MAX_VOLUME / 10 - 1,
+        )
     }
 }
 

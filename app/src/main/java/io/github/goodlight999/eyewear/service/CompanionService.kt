@@ -19,6 +19,7 @@ import io.github.goodlight999.eyewear.MicSource
 import io.github.goodlight999.eyewear.Mode
 import io.github.goodlight999.eyewear.R
 import io.github.goodlight999.eyewear.Settings
+import io.github.goodlight999.eyewear.VoiceMode
 import io.github.goodlight999.eyewear.agent.AgentDispatcher
 import io.github.goodlight999.eyewear.asr.CohereAsr
 import io.github.goodlight999.eyewear.asr.SpeechSegmenter
@@ -29,6 +30,12 @@ import io.github.goodlight999.eyewear.core.Languages
 import io.github.goodlight999.eyewear.core.RoutedCommand
 import io.github.goodlight999.eyewear.core.SpeechText
 import io.github.goodlight999.eyewear.model.ModelCatalog
+import io.github.goodlight999.eyewear.model.ModelSpec
+import io.github.goodlight999.eyewear.core.ModelChoice
+import io.github.goodlight999.eyewear.core.ModelStatus
+import io.github.goodlight999.eyewear.core.SpeakerVoiceGuess
+import io.github.goodlight999.eyewear.core.VoiceGender
+import io.github.goodlight999.eyewear.core.VoicePitch
 import io.github.goodlight999.eyewear.model.ModelManager
 import io.github.goodlight999.eyewear.translate.PlamoTranslator
 import io.github.goodlight999.eyewear.ui.MainActivity
@@ -84,6 +91,7 @@ class CompanionService : LifecycleService() {
     private var translateAsr: CohereAsr? = null
     @Volatile private var translator: PlamoTranslator? = null
     private var translatorId: String? = null
+    private val voiceGuess = SpeakerVoiceGuess()
 
     // エージェント
     private var agentAsr: CohereAsr? = null
@@ -96,7 +104,7 @@ class CompanionService : LifecycleService() {
         super.onCreate()
         settings = Settings(this)
         models = ModelManager(this)
-        speaker = Speaker(this)
+        speaker = Speaker(this) { settings.speechVolume }
         dispatcher = AgentDispatcher(this, settings)
         headset = HeadsetLink(this)
         router.defaultTarget = settings.defaultTarget
@@ -153,6 +161,7 @@ class CompanionService : LifecycleService() {
     private fun startTranslation() {
         translationRequested = true
         if (translateJob != null || agentJob != null) return
+        voiceGuess.reset()
         AppState.setMode(Mode.TRANSLATING)
         acquireWakeLock()
         val job = scope.launch(Dispatchers.IO) {
@@ -216,6 +225,8 @@ class CompanionService : LifecycleService() {
                 currentCoroutineContext().ensureActive()
                 val asr = translateAsr ?: continue
                 val tr = translator ?: continue
+                // 読み上げる声は、訳す前に元の声の高さで決める（書き起こしより軽い）
+                val gender = if (settings.speakTranslation) voiceFor(seg) else null
                 val src = runCatching { asr.transcribe(seg) }.getOrDefault("")
                 currentCoroutineContext().ensureActive()
                 if (src.isBlank()) continue
@@ -235,7 +246,7 @@ class CompanionService : LifecycleService() {
                 if (out.isBlank()) continue
                 AppState.add("訳", out)
                 if (settings.speakTranslation && AppState.mode.value == Mode.TRANSLATING) {
-                    speaker.speak(out, settings.targetLang)
+                    speaker.speak(out, settings.targetLang, gender = gender)
                 }
             }
         } finally {
@@ -261,16 +272,48 @@ class CompanionService : LifecycleService() {
         }
     }
 
+    private fun voiceFor(seg: FloatArray): VoiceGender? = when (settings.voiceMode) {
+        VoiceMode.MATCH_SPEAKER -> voiceGuess.update(VoicePitch.medianHz(seg))
+        VoiceMode.FEMALE -> VoiceGender.FEMALE
+        VoiceMode.MALE -> VoiceGender.MALE
+        VoiceMode.ENGINE_DEFAULT -> null
+    }
+
+    private fun statusText(st: ModelStatus?): String = when (st) {
+        is ModelStatus.Downloading -> "取得中（${(st.fraction * 100).toInt()}%${st.note?.let { "、$it" } ?: ""}）"
+        is ModelStatus.Failed -> "取得に失敗したまま（${st.reason}）"
+        else -> "まだ端末にありません"
+    }
+
+    /**
+     * 選んだモデルが使えなければ、同じ種類で保存済みのものに切り替える（ほかのモデルの取得中でも翻訳を始められるように）。
+     * どれもなければ null。
+     */
+    private fun pickReady(kind: String, wanted: ModelSpec, all: List<ModelSpec>, st: Map<String, ModelStatus>): ModelSpec? {
+        val chosen = ModelChoice.pick(wanted, all) { st[it.id] is ModelStatus.Ready }
+        if (chosen == wanted) return wanted
+        val other = chosen
+        if (other != null) {
+            AppState.add("モデル", "${kind}に選んだ ${wanted.label} は${statusText(st[wanted.id])}ので、保存済みの ${other.label} を使います")
+            return other
+        }
+        AppState.add("失敗", "${wanted.label} は${statusText(st[wanted.id])}。モデル欄から取得してください")
+        return null
+    }
+
     private suspend fun ensureTranslateModels(): Boolean = modelLock.withLock {
         val vad = ModelCatalog.VAD
-        val asrSpec = ModelCatalog.byId(settings.translateAsrModel) ?: ModelCatalog.COHERE_NANO
-        val trSpec = ModelCatalog.byId(settings.translatorModel) ?: ModelCatalog.PLAMO_08B
-        for (s in listOf(vad, asrSpec, trSpec)) {
-            if (!models.isReady(s)) {
-                AppState.add("失敗", "${s.label} がまだ端末にありません。モデル欄から取得してください")
-                return false
-            }
+        val st = models.statuses(listOf(vad) + ModelCatalog.ASR + ModelCatalog.TRANSLATORS)
+        if (st[vad.id] !is ModelStatus.Ready) {
+            AppState.add("失敗", "${vad.label} は${statusText(st[vad.id])}。モデル欄から取得してください")
+            return false
         }
+        val asrSpec = pickReady(
+            "翻訳の書き起こし", ModelCatalog.byId(settings.translateAsrModel) ?: ModelCatalog.COHERE_NANO, ModelCatalog.ASR, st,
+        ) ?: return false
+        val trSpec = pickReady(
+            "翻訳モデル", ModelCatalog.byId(settings.translatorModel) ?: ModelCatalog.PLAMO_08B, ModelCatalog.TRANSLATORS, st,
+        ) ?: return false
         val lang = Languages.byPlamo(settings.sourceLang).cohere ?: "en"
         if (translateAsr == null || translateAsr?.lang != lang || translateAsrId != asrSpec.id) {
             AppState.setStatus("書き起こしモデルを読み込み中")
