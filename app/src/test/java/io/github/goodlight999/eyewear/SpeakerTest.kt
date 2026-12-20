@@ -50,7 +50,7 @@ class SpeakerTest {
         ShadowTextToSpeech.addVoice(jaM)
         ShadowTextToSpeech.addLanguageAvailability(Locale.JAPANESE)
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val speaker = Speaker(app) { 150 }
+        val speaker = Speaker(app) { 3f }
         val tts = ShadowTextToSpeech.getLastTextToSpeechInstance()
         val shadow = Shadow.extract<ShadowTextToSpeech>(tts)
         shadow.onInitListener.onInit(TextToSpeech.SUCCESS)

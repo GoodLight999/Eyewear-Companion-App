@@ -9,24 +9,24 @@ import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
+import io.github.goodlight999.eyewear.core.AutoVolume
 import io.github.goodlight999.eyewear.core.SpeechText
 import io.github.goodlight999.eyewear.core.TtsVoices
 import io.github.goodlight999.eyewear.core.VoiceGender
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.math.log10
-import kotlin.math.roundToInt
 
 /**
  * 読み上げ。メディア音声として流すので、メガネには A2DP（音楽と同じ経路）で届き、音量ボタンのメディア音量で上下する。
  * 通話用経路（SCO）を開かないぶん、メガネの電池が長持ちする。
  *
- * 音量: [volumePercent] が 100 以下なら読み上げ自体の音量（0〜1）を下げ、100 を超えるぶんは
+ * 大きさ: [levelDb] が 0 以下なら読み上げ自体の音量（0〜1）を下げ、0 を超えるぶんは
  * 読み上げ専用の音声セッションに LoudnessEnhancer をかけて持ち上げる（端末のメディア音量に上乗せ）。
+ * 速さ: [speak] の rate（1 が標準）。
  * 声: [gender] を渡すと、その言語の声のうち性別が分かっているものから選ぶ。
  * 分かる声がなければ、標準の声の高さ（ピッチ）を少し変えて近づける。
  */
-class Speaker(context: Context, private val volumePercent: () -> Int = { 100 }) {
+class Speaker(context: Context, private val levelDb: () -> Float = { 0f }) {
     @Volatile private var ready = false
     private val pending = ConcurrentHashMap.newKeySet<String>()
     private val audio = context.applicationContext.getSystemService(AudioManager::class.java)
@@ -61,11 +61,12 @@ class Speaker(context: Context, private val volumePercent: () -> Int = { 100 }) 
 
     val speaking: Boolean get() = pending.isNotEmpty()
 
-    @Synchronized fun speak(text: String, langTag: String, flush: Boolean = false, gender: VoiceGender? = null) {
+    @Synchronized fun speak(text: String, langTag: String, flush: Boolean = false, gender: VoiceGender? = null, rate: Float = 1f) {
         if (!ready || text.isBlank()) return
         val locale = Locale.forLanguageTag(ttsLocale(langTag))
         tts.language = locale
         chooseVoice(locale, gender)
+        tts.setSpeechRate(rate.coerceIn(0.3f, 3f))
         val params = params()
         val parts = SpeechText.chunks(text)
         if (flush) pending.clear()
@@ -78,12 +79,11 @@ class Speaker(context: Context, private val volumePercent: () -> Int = { 100 }) 
     }
 
     private fun params(): Bundle {
-        val pct = volumePercent().coerceIn(0, MAX_VOLUME)
+        val (volume, gainMb) = AutoVolume.split(levelDb())
         val b = Bundle()
-        b.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, (pct.coerceAtMost(100) / 100f))
+        b.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume)
         if (session != AudioManager.ERROR) {
             b.putInt(TextToSpeech.Engine.KEY_PARAM_SESSION_ID, session)
-            val gainMb = if (pct > 100) (2000 * log10(pct / 100.0)).roundToInt() else 0
             runCatching {
                 val e = boost ?: LoudnessEnhancer(session).also { boost = it }
                 e.setTargetGain(gainMb)
@@ -132,6 +132,8 @@ class Speaker(context: Context, private val volumePercent: () -> Int = { 100 }) 
 
     companion object {
         const val MAX_VOLUME = 200
+        const val MIN_RATE = 50
+        const val MAX_RATE = 250
 
         private fun lang(l: Locale) = when (l.language) { "cmn" -> "zh"; else -> l.language }
 

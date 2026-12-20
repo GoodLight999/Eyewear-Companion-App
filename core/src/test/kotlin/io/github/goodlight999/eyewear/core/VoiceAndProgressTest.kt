@@ -129,3 +129,38 @@ class ModelChoiceTest {
     @Test fun fallsBackWhileTheChosenOneDownloads() = assertEquals("0.8b", ModelChoice.pick("2b", listOf("0.8b", "2b")) { it == "0.8b" })
     @Test fun nothingReady() = assertNull(ModelChoice.pick("2b", listOf("0.8b", "2b")) { false })
 }
+
+class AutoVolumeTest {
+    private fun tone(amp: Float, n: Int = 512) = FloatArray(n) { (amp * kotlin.math.sin(it * 0.3)).toFloat() }
+
+    @Test fun meterIgnoresSpeechAndUsesTheMedian() {
+        val m = NoiseMeter()
+        repeat(10) { m.feed(tone(0.01f), ignore = false) }
+        assertNull(m.levelDb) // まだ少なすぎる
+        repeat(40) { m.feed(tone(0.01f), ignore = false) }
+        repeat(100) { m.feed(tone(0.9f), ignore = true) } // 話し声・読み上げは数えない
+        m.feed(tone(0.9f), ignore = false) // 物音ひとつ
+        val db = assertNotNull(m.levelDb)
+        assertTrue(db in -47f..-40f, "$db") // 0.01 の正弦波 ≒ -43 dBFS
+    }
+
+    @Test fun boostFollowsNoiseAndStrength() {
+        assertEquals(0f, AutoVolume.boostDb(null, 100))
+        assertEquals(0f, AutoVolume.boostDb(-70f, 100))
+        assertEquals(6f, AutoVolume.boostDb(-45f, 100), 0.01f)
+        assertEquals(12f, AutoVolume.boostDb(-20f, 100), 0.01f)
+        assertEquals(6f, AutoVolume.boostDb(-20f, 50), 0.01f)
+        assertEquals(0f, AutoVolume.boostDb(-20f, 0))
+    }
+
+    @Test fun manualAndAutoCombine() {
+        assertEquals(0f, AutoVolume.totalDb(100, 0f), 0.01f)
+        assertEquals(-6.02f, AutoVolume.totalDb(50, 0f), 0.05f)
+        assertEquals(0f, AutoVolume.totalDb(50, 6.02f), 0.05f) // うるさいと半分の音量が元の大きさまで戻る
+        assertEquals(12f, AutoVolume.totalDb(200, 12f), 0.01f) // 上限
+        assertTrue(AutoVolume.totalDb(0, 12f) < -100f) // 0% は自動でも鳴らさない
+        assertEquals(1f to 600, AutoVolume.split(6f))
+        val (v, mb) = AutoVolume.split(-6.02f)
+        assertEquals(0.5f, v, 0.01f); assertEquals(0, mb)
+    }
+}

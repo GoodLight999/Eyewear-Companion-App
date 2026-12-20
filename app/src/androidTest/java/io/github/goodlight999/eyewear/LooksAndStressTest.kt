@@ -59,6 +59,7 @@ class LooksAndStressTest {
         sh("cmd uimode night no")
         sh("settings put system font_scale 1.0")
         sh("settings put system user_rotation 0")
+        sh("wm user-rotation lock 0")
         sh("svc wifi enable")
         CompanionService.send(context, CompanionService.ACTION_QUIT)
         ModelCatalog.ALL.forEach { ModelJobs.cancel(context, it) }
@@ -71,15 +72,10 @@ class LooksAndStressTest {
         sh("screencap -p $dir/$name.png")
     }
 
-    private fun screenSize(): Pair<Int, Int> {
-        val m = Regex("(\\d+)x(\\d+)").findAll(sh("wm size")).last()
-        val (w, h) = m.groupValues[1].toInt() to m.groupValues[2].toInt()
-        val landscape = sh("settings get system user_rotation").trim() == "1"
-        return if (landscape) h to w else w to h
-    }
-
-    private fun scrollDown() {
-        val (w, h) = screenSize()
+    /** いま開いている画面の大きさで、下から上へなぞってめくる（横向きでも正しい座標になるように）。 */
+    private fun scrollDown(sc: ActivityScenario<*>) {
+        var w = 0; var h = 0
+        sc.onActivity { a -> w = a.window.decorView.width; h = a.window.decorView.height }
         sh("input swipe ${w / 2} ${h * 3 / 4} ${w / 2} ${h / 4} 400")
     }
 
@@ -87,15 +83,16 @@ class LooksAndStressTest {
         sh("cmd uimode night ${if (night) "yes" else "no"}")
         sh("settings put system font_scale $font")
         sh("settings put system user_rotation ${if (landscape) 1 else 0}")
+        sh("wm user-rotation lock ${if (landscape) 1 else 0}")
         Thread.sleep(1500)
     }
 
     private fun tour(tag: String, pages: Int) {
-        ActivityScenario.launch(MainActivity::class.java).use {
-            for (i in 0 until pages) { shoot("$tag-main-%02d".format(i)); scrollDown() }
+        ActivityScenario.launch(MainActivity::class.java).use { sc ->
+            for (i in 0 until pages) { shoot("$tag-main-%02d".format(i)); scrollDown(sc) }
         }
-        ActivityScenario.launch(DiagnosticsActivity::class.java).use {
-            for (i in 0 until 4) { shoot("$tag-diag-%02d".format(i)); scrollDown() }
+        ActivityScenario.launch(DiagnosticsActivity::class.java).use { sc ->
+            for (i in 0 until 6) { shoot("$tag-diag-%02d".format(i)); scrollDown(sc) }
         }
     }
 
@@ -114,7 +111,7 @@ class LooksAndStressTest {
             sh("cmd uimode night yes"); Thread.sleep(2500)
             shoot("switch-1-dark")
             compose.onNodeWithText("Eyewear Companion").assertExists()
-            sh("settings put system user_rotation 1"); Thread.sleep(2500)
+            sh("settings put system user_rotation 1"); sh("wm user-rotation lock 1"); Thread.sleep(2500)
             shoot("switch-2-dark-land")
             compose.onNodeWithText("Eyewear Companion").assertExists()
             sc.moveToState(Lifecycle.State.CREATED)

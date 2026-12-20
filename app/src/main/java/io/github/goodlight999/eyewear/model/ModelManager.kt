@@ -97,10 +97,10 @@ class ModelManager(private val context: Context) {
         }
     }
 
-    private fun markerMatches(target: File): Boolean {
+    private fun markerMatches(target: File): Boolean = runCatching {
         val marker = File(target.path + ".size")
-        return marker.isFile && marker.readText().toLongOrNull() == target.length()
-    }
+        marker.isFile && marker.readText().toLongOrNull() == target.length()
+    }.getOrDefault(false)
 
     private fun ready(target: File, row: DownloadState?): Boolean {
         if (!target.isFile) return false
@@ -136,10 +136,13 @@ class ModelManager(private val context: Context) {
     fun statuses(specs: Collection<ModelSpec>): Map<String, ModelStatus> {
         val rows = runCatching { rows(specs) }.getOrElse { emptyMap() }
         return specs.associate { s ->
-            s.id to ModelProgress.aggregate(s.files.map { f ->
-                val target = file(s, f.name)
-                progressOf(target, f.approxBytes, rows[target.absolutePath])
-            })
+            // 消している最中などにファイルが消えても落ちないように、読めなければ「なし」とする
+            s.id to runCatching {
+                ModelProgress.aggregate(s.files.map { f ->
+                    val target = file(s, f.name)
+                    progressOf(target, f.approxBytes, rows[target.absolutePath])
+                })
+            }.getOrDefault(ModelStatus.Absent)
         }
     }
 

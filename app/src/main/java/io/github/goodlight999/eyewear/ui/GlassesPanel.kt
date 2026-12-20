@@ -12,6 +12,8 @@ import android.provider.Settings as SystemSettings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -55,6 +57,7 @@ import java.util.Date
 
 private class Change(val message: String, val apply: () -> Unit)
 
+@OptIn(ExperimentalLayoutApi::class)
 @SuppressLint("MissingPermission")
 @Composable
 internal fun GlassesPanel(settings: Settings) {
@@ -131,16 +134,18 @@ internal fun GlassesPanel(settings: Settings) {
                     else -> "${target.first}  ·  音楽用の接続なし"
                 }, color = muted, fontSize = 13.sp)
             }
-            when {
-                !permitted -> Button(onClick = { permission.launch(Manifest.permission.BLUETOOTH_CONNECT) }) { Text("許可") }
-                suggestion != null -> TextButton(enabled = !st.busy, onClick = {
-                    GlassesController.select(app, suggestion.second)
-                    address = suggestion.second
-                    GlassesController.readAll(app)
-                }) { Text("メガネに指定") }
-                target == null -> TextButton(onClick = { expanded = true }) { Text("機器を選択") }
-                else -> OutlinedButton(enabled = !st.busy, onClick = { GlassesController.readAll(app) }) {
-                    Text(if (st.busy) "通信中" else "更新")
+            androidx.compose.foundation.layout.Box(Modifier.weight(1f, fill = false), contentAlignment = Alignment.CenterEnd) {
+                when {
+                    !permitted -> Button(onClick = { permission.launch(Manifest.permission.BLUETOOTH_CONNECT) }) { Text("許可") }
+                    suggestion != null -> TextButton(enabled = !st.busy, onClick = {
+                        GlassesController.select(app, suggestion.second)
+                        address = suggestion.second
+                        GlassesController.readAll(app)
+                    }) { Text("メガネに指定") }
+                    target == null -> TextButton(onClick = { expanded = true }) { Text("機器を選択") }
+                    else -> OutlinedButton(enabled = !st.busy, onClick = { GlassesController.readAll(app) }) {
+                        Text(if (st.busy) "通信中" else "更新")
+                    }
                 }
             }
         }
@@ -156,7 +161,7 @@ internal fun GlassesPanel(settings: Settings) {
             color = muted, fontSize = 12.sp)
         if (st.lastResult.isNotBlank() && (expanded || st.busy || st.failed ||
             !fresh || b == null)) Text(st.lastResult, fontSize = 13.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "管理を閉じる" else "メガネを管理") }
             TextButton(onClick = { context.startActivity(Intent(SystemSettings.ACTION_BLUETOOTH_SETTINGS)) }) { Text("Bluetooth 設定") }
         }
@@ -273,15 +278,16 @@ private fun <T : Any> Setting(label: String, current: T?, options: List<Pair<Str
     if (current == null || !enabled) {
         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
             Text(label, Modifier.weight(1f))
-            Text(name ?: "未取得", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(name ?: "未取得", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f, fill = false),
+                textAlign = androidx.compose.ui.text.style.TextAlign.End)
         }
         return
     }
     var open by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f))
-        Column {
-            TextButton(onClick = { open = true }) { Text("$name  ▾") }
+        Column(Modifier.weight(1f, fill = false), horizontalAlignment = Alignment.End) {
+            TextButton(onClick = { open = true }) { Text("$name  ▾", textAlign = androidx.compose.ui.text.style.TextAlign.End) }
             androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 for ((title, value) in options) {
                     androidx.compose.material3.DropdownMenuItem(text = { Text(title) }, enabled = value != current, onClick = {

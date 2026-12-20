@@ -94,6 +94,21 @@ class Settings(context: Context) {
         get() = p.getInt("speechVolume", 100)
         set(v) = p.edit().putInt("speechVolume", v).apply()
 
+    /** 訳を読み上げる速さ（％）。100 が端末の標準。 */
+    var speechRate: Int
+        get() = p.getInt("speechRate", 120)
+        set(v) = p.edit().putInt("speechRate", v).apply()
+
+    /** 周りの騒音に合わせて読み上げを大きくするか */
+    var autoVolume: Boolean
+        get() = p.getBoolean("autoVolume", true)
+        set(v) = p.edit().putBoolean("autoVolume", v).apply()
+
+    /** 騒音に合わせる強さ（％）。100 でうるさい場所なら最大 +12dB */
+    var autoVolumeStrength: Int
+        get() = p.getInt("autoVolumeStrength", 50)
+        set(v) = p.edit().putInt("autoVolumeStrength", v).apply()
+
     var voiceMode: VoiceMode
         get() = runCatching { VoiceMode.valueOf(p.getString("voiceMode", VoiceMode.MATCH_SPEAKER.name)!!) }.getOrDefault(VoiceMode.MATCH_SPEAKER)
         set(v) = p.edit().putString("voiceMode", v.name).apply()

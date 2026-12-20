@@ -39,6 +39,7 @@ import io.github.goodlight999.eyewear.core.VoicePitch
 import io.github.goodlight999.eyewear.model.ModelManager
 import io.github.goodlight999.eyewear.translate.PlamoTranslator
 import io.github.goodlight999.eyewear.ui.MainActivity
+import io.github.goodlight999.eyewear.util.Loudness
 import io.github.goodlight999.eyewear.util.Speaker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -104,7 +105,7 @@ class CompanionService : LifecycleService() {
         super.onCreate()
         settings = Settings(this)
         models = ModelManager(this)
-        speaker = Speaker(this) { settings.speechVolume }
+        speaker = Speaker(this) { Loudness.speechDb(settings) }
         dispatcher = AgentDispatcher(this, settings)
         headset = HeadsetLink(this)
         router.defaultTarget = settings.defaultTarget
@@ -162,6 +163,7 @@ class CompanionService : LifecycleService() {
         translationRequested = true
         if (translateJob != null || agentJob != null) return
         voiceGuess.reset()
+        Loudness.reset()
         AppState.setMode(Mode.TRANSLATING)
         acquireWakeLock()
         val job = scope.launch(Dispatchers.IO) {
@@ -205,6 +207,8 @@ class CompanionService : LifecycleService() {
                 try {
                     while (isActive) {
                         val frame = cap.read() ?: break
+                        // 話し声と自分の読み上げを除いた音で、周りの騒音を測る（読み上げの自動音量に使う）
+                        Loudness.hear(frame, ignore = segmenter.inSpeech || speaker.speaking)
                         if (settings.muteWhileSpeaking && speaker.speaking) continue
                         for (seg in segmenter.accept(frame)) segments.trySend(seg)
                     }
@@ -246,7 +250,7 @@ class CompanionService : LifecycleService() {
                 if (out.isBlank()) continue
                 AppState.add("訳", out)
                 if (settings.speakTranslation && AppState.mode.value == Mode.TRANSLATING) {
-                    speaker.speak(out, settings.targetLang, gender = gender)
+                    speaker.speak(out, settings.targetLang, gender = gender, rate = settings.speechRate / 100f)
                 }
             }
         } finally {

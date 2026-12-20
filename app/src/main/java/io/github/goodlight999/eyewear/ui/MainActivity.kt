@@ -57,6 +57,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.goodlight999.eyewear.AgentRoute
@@ -75,6 +76,7 @@ import io.github.goodlight999.eyewear.model.ModelSpec
 import io.github.goodlight999.eyewear.VoiceMode
 import io.github.goodlight999.eyewear.core.ModelStatus
 import io.github.goodlight999.eyewear.core.VoiceGender
+import io.github.goodlight999.eyewear.util.Loudness
 import io.github.goodlight999.eyewear.util.Speaker
 import kotlin.math.roundToInt
 import io.github.goodlight999.eyewear.service.CompanionService
@@ -152,7 +154,7 @@ private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
             }
         }
     }
-    val speaker = remember { Speaker(context) { settings.speechVolume } }
+    val speaker = remember { Speaker(context) { Loudness.speechDb(settings) } }
     DisposableEffect(Unit) { onDispose { speaker.release() } }
 
     LazyColumn(
@@ -202,16 +204,38 @@ private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
             Choice("翻訳で聞くマイク", MicSource.entries.map { it.label to it }, settings.translateMic) { settings.translateMic = it }
             Toggle("訳をメガネで読み上げる", settings.speakTranslation) { settings.speakTranslation = it }
             Choice("読み上げる声", VoiceMode.entries.map { it.label to it }, settings.voiceMode) { settings.voiceMode = it }
-            VolumeSlider(settings.speechVolume) { settings.speechVolume = it }
-            TextButton(onClick = {
-                val sample = mapOf("ja" to "これは読み上げの試しです。", "en" to "This is a test of the voice.")
-                val lang = settings.targetLang
+            // スライダーを離すと、その設定で試しに読み上げる
+            fun sample() {
+                val texts = mapOf(
+                    "ja" to "これは読み上げの試しです。会議は来週の月曜日に変更されました。",
+                    "en" to "This is a sample of the voice. The meeting has been moved to next Monday.",
+                )
+                val lang = if (settings.targetLang in texts) settings.targetLang else "en"
                 val gender = when (settings.voiceMode) {
                     VoiceMode.MALE -> VoiceGender.MALE
                     VoiceMode.ENGINE_DEFAULT -> null
                     else -> VoiceGender.FEMALE
                 }
-                speaker.speak(sample[lang] ?: sample.getValue("en"), if (lang in sample) lang else "en", flush = true, gender = gender)
+                speaker.speak(texts.getValue(lang), lang, flush = true, gender = gender, rate = settings.speechRate / 100f)
+            }
+            PercentSlider("訳を読み上げる速さ", settings.speechRate, Speaker.MIN_RATE..Speaker.MAX_RATE, "100% が端末の標準") {
+                settings.speechRate = it; sample()
+            }
+            PercentSlider("読み上げの音量", settings.speechVolume, 0..Speaker.MAX_VOLUME, "100% で端末のメディア音量のまま") {
+                settings.speechVolume = it; sample()
+            }
+            Toggle("周りがうるさいときは読み上げを自動で大きくする", settings.autoVolume) { settings.autoVolume = it }
+            PercentSlider("自動で大きくする強さ", settings.autoVolumeStrength, 0..100, "100% でうるさい場所なら最大 +12dB") {
+                settings.autoVolumeStrength = it
+            }
+            val reading by Loudness.reading.collectAsState()
+            Text(
+                reading?.let { "いまの周りの音: %.0f dB（自動で +%.1f dB）".format(it.noiseDb, it.boostDb) }
+                    ?: "周りの音は、翻訳中にマイクの音から測ります。手動の音量に上乗せし、全体は +12dB までです。",
+                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            TextButton(onClick = {
+                sample()
                 if (settings.voiceMode == VoiceMode.MATCH_SPEAKER) {
                     AppState.add("読み上げ", "話している人に合わせる設定では、声の高さから女性・男性の声を選びます（試しは女性の声）")
                 }
@@ -254,15 +278,16 @@ private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
 
         item { Section("モデル（端末に保存）") }
         item {
-            val selected = listOfNotNull(
-                ModelCatalog.VAD,
-                ModelCatalog.byId(settings.translateAsrModel),
-                ModelCatalog.byId(settings.translatorModel),
-                ModelCatalog.byId(settings.agentAsrModel),
-            )
             val downloading = ModelCatalog.ALL.filter { modelStatus[it.id] is ModelStatus.Downloading }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedButton(onClick = {
+                    // 押した時点の選択を読む（画面を描いたときの選択ではなく）
+                    val selected = listOfNotNull(
+                        ModelCatalog.VAD,
+                        ModelCatalog.byId(settings.translateAsrModel),
+                        ModelCatalog.byId(settings.translatorModel),
+                        ModelCatalog.byId(settings.agentAsrModel),
+                    )
                     val n = ModelJobs.downloadAll(context, selected)
                     AppState.add("モデル", if (n == 0) "選んでいるモデルはどれも保存済みか取得中です" else "選んでいるモデル${n}件の取得を頼みました")
                 }) { Text("選んでいるモデルをまとめて取得") }
@@ -369,7 +394,7 @@ private fun TypedCommand(context: Context, mode: Mode) {
         OutlinedTextField(
             value = text, onValueChange = { text = it },
             modifier = Modifier.weight(1f),
-            label = { Text("文字で頼む（例: クロード、明日の予定を整理して）") },
+            placeholder = { Text("文字で頼む（例: クロード、明日の予定を整理して）") },
         )
         Spacer(Modifier.width(8.dp))
         TextButton(enabled = mode == Mode.IDLE || mode == Mode.TRANSLATING, onClick = {
@@ -460,33 +485,35 @@ internal fun Confirm(title: String, body: String, ok: String, dismiss: () -> Uni
 }
 
 @Composable
-internal fun VolumeSlider(initial: Int, onChange: (Int) -> Unit) {
-    var v by remember { mutableIntStateOf(initial.coerceIn(0, Speaker.MAX_VOLUME)) }
-    Column(Modifier.fillMaxWidth()) {
-        Text("読み上げの音量: $v%（100% で端末のメディア音量のまま）")
+internal fun PercentSlider(label: String, initial: Int, range: IntRange, hint: String, onDone: (Int) -> Unit) {
+    var v by remember { mutableIntStateOf(initial.coerceIn(range)) }
+    Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+        Text("$label: $v%")
+        Text(hint, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Slider(
             value = v.toFloat(),
-            onValueChange = { v = (it / 10).roundToInt() * 10 },
-            onValueChangeFinished = { onChange(v) },
-            valueRange = 0f..Speaker.MAX_VOLUME.toFloat(),
-            steps = Speaker.MAX_VOLUME / 10 - 1,
+            onValueChange = { v = ((it / 10).roundToInt() * 10).coerceIn(range) },
+            onValueChangeFinished = { onDone(v) },
+            valueRange = range.first.toFloat()..range.last.toFloat(),
+            steps = (range.last - range.first) / 10 - 1,
         )
     }
 }
 
 @Composable
 internal fun SetupRow(label: String, action: String, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    // 文字を大きくしても項目名が潰れないよう、右のボタンは幅の半分までに抑えて折り返す
+    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f))
-        TextButton(onClick = onClick) { Text(action) }
+        TextButton(onClick = onClick, modifier = Modifier.weight(1f, fill = false)) { Text(action, textAlign = TextAlign.End) }
     }
 }
 
 @Composable
 internal fun Toggle(label: String, initial: Boolean, onChange: (Boolean) -> Unit) {
     var v by remember { mutableStateOf(initial) }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f))
+    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f).padding(end = 8.dp))
         Switch(checked = v, onCheckedChange = { v = it; onChange(it) })
     }
 }
@@ -494,34 +521,44 @@ internal fun Toggle(label: String, initial: Boolean, onChange: (Boolean) -> Unit
 @Composable
 internal fun NumberField(label: String, initial: Int, onChange: (Int) -> Unit) {
     var v by remember { mutableStateOf(initial.toString()) }
+    FieldLabel(label)
     OutlinedTextField(
         value = v,
         onValueChange = { s -> v = s.filter { it.isDigit() }.take(4); v.toIntOrNull()?.let(onChange) },
-        label = { Text(label) },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
         singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
     )
 }
 
 @Composable
 internal fun TextArea(label: String, initial: String, onChange: (String) -> Unit) {
     var v by remember { mutableStateOf(initial) }
+    FieldLabel(label)
     OutlinedTextField(
         value = v, onValueChange = { v = it; onChange(it) },
-        label = { Text(label) }, modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
     )
+}
+
+/**
+ * 入力欄の名前は欄の上に普通の文字で置く（欄の枠に浮かべる形だと、文字を大きくしたとき折り返して上の行に重なる）。
+ */
+@Composable
+private fun FieldLabel(label: String) {
+    Text(label, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp, bottom = 2.dp))
 }
 
 @Composable
 internal fun <T> Choice(label: String, options: List<Pair<String, T>>, initial: T, onChange: (T) -> Unit) {
     var current by remember { mutableStateOf(initial) }
     var open by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f))
-        Column {
+        // 選んだ値は幅の半分までにして折り返す（長い値で項目名が1文字幅に潰れないように）
+        Column(Modifier.weight(1f, fill = false), horizontalAlignment = Alignment.End) {
             TextButton(onClick = { open = true }) {
-                Text(options.firstOrNull { it.second == current }?.first ?: "—")
+                Text(options.firstOrNull { it.second == current }?.first ?: "—", textAlign = TextAlign.End)
             }
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 for ((name, value) in options) {

@@ -74,6 +74,6 @@ object ModelJobs {
     suspend fun refresh(context: Context) = withContext(Dispatchers.IO) { refreshNow(ModelManager(context.applicationContext)) }
 
     private fun refreshNow(models: ModelManager) {
-        _status.value = models.statuses(ModelCatalog.ALL)
+        runCatching { models.statuses(ModelCatalog.ALL) }.onSuccess { _status.value = it }
     }
 }
