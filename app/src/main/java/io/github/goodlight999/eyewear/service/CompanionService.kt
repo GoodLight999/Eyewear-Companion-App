@@ -154,7 +154,10 @@ class CompanionService : LifecycleService() {
         tearingDown = true
         stopEverything()
         scope.cancel()
-        runCatching { getSystemService(android.app.NotificationManager::class.java).cancel(NOTIFICATION_ID) }
+        // 状態の見張りは別のスレッドで動くので、出している途中の通知があれば、それが終わってから消す
+        synchronized(notificationLock) {
+            runCatching { getSystemService(android.app.NotificationManager::class.java).cancel(NOTIFICATION_ID) }
+        }
         session?.release()
         // cancel() は JNI の終了を待たない。全子ジョブの完了後にだけ解放する。
         lifetime.invokeOnCompletion {
@@ -648,13 +651,20 @@ class CompanionService : LifecycleService() {
     /** 終了の途中か。立っている間は通知を出し直さない。 */
     @Volatile private var tearingDown = false
 
+    /** 通知を出すのと消すのが、別々のスレッドで入れ違わないようにする。 */
+    private val notificationLock = Any()
+
     /** 前景サービスの通知を、いまの状態で出し直す（同じ番号なので置き換わる）。 */
     private fun updateNotification() {
-        if (tearingDown) return
         if (android.os.Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
         ) return
-        runCatching { getSystemService(android.app.NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification()) }
+        val n = buildNotification()
+        // 終了の印を確かめてから出すまでを、消す側と同じ鍵でひとまとめにする（確かめた直後に消されて、消したあとに出るのを防ぐ）
+        synchronized(notificationLock) {
+            if (tearingDown) return
+            runCatching { getSystemService(android.app.NotificationManager::class.java).notify(NOTIFICATION_ID, n) }
+        }
     }
 
     private fun buildNotification(): Notification {
