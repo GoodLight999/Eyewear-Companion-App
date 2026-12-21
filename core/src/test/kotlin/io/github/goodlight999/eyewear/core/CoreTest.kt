@@ -157,6 +157,19 @@ class SpeechOnsetTest {
     }
 
     @Test
+    fun keepsTheFrontOfALongUtteranceUntilItEnds() {
+        val o = SpeechOnset(padSec = 0.064f)
+        repeat(6) { o.recordFed(frame(it.toFloat())) }
+        o.markSpeechStart() // 話し始めを VAD が見つけた（区間は 2048 から）
+        // 10秒話し続けると、覚えている音は入れ替わってしまう
+        repeat(312) { o.recordFed(frame(9f)) }
+        val out = o.padFront(2048, FloatArray(512) { 9f })
+        assertEquals(1536, out.size)
+        assertEquals(2f, out[0])
+        assertEquals(3f, out[1023])
+    }
+
+    @Test
     fun cannotPadBeforeTheFirstSample() {
         val o = SpeechOnset(padSec = 0.3f)
         o.recordFed(frame(1f))

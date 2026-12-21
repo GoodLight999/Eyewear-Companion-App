@@ -35,9 +35,15 @@ class SpeechSegmenter(
     private val onset = SpeechOnset()
     private var gateWasOpen = false
 
+    private var wasSpeech = false
+
     private fun feed(frame: FloatArray) {
         vad.acceptWaveform(frame)
         onset.recordFed(frame)
+        // 話し始めを見つけた瞬間に、その直前の音を写しておく（区間が出るのは話し終わってから）
+        val speech = vad.isSpeechDetected()
+        if (speech && !wasSpeech) onset.markSpeechStart()
+        wasSpeech = speech
     }
 
     /** 1フレーム（512サンプル）を入れ、切り出せた話し声の区間を返す。 */
@@ -51,6 +57,7 @@ class SpeechSegmenter(
             if (gateWasOpen) {
                 // 静かになった。VAD の中に残っている話し声を出し切る
                 vad.flush()
+                wasSpeech = vad.isSpeechDetected()
             }
             onset.holdWhileClosed(frame)
         }
@@ -59,7 +66,7 @@ class SpeechSegmenter(
         while (!vad.empty()) {
             val seg = vad.front()
             // VAD は、話し途中で止めたあと静かな音から再開すると、長さ0の区間を出すことがある
-            if (seg.samples.isNotEmpty()) out += onset.padFront(seg.start, seg.samples)
+            if (seg.samples.isNotEmpty()) out += onset.padFront(seg.start, seg.samples) else onset.dropOnset()
             vad.pop()
         }
         return out
@@ -69,7 +76,7 @@ class SpeechSegmenter(
     val inSpeech: Boolean get() = vad.isSpeechDetected()
 
     fun reset() {
-        vad.reset(); gate.reset(); onset.reset(); gateWasOpen = false
+        vad.reset(); gate.reset(); onset.reset(); gateWasOpen = false; wasSpeech = false
     }
 
     fun release() = vad.release()
