@@ -10,11 +10,14 @@ package io.github.goodlight999.eyewear.core
  *   区間が出てくるのは話し終わってからなので、話し始めを VAD が見つけた時点（[markSpeechStart]）で
  *   その直前の音を写しておき、区間が出たらそれを使う（長い発話でも前の音が消えない）。
  *   足すのは一つ前の区間の終わりまでにとどめ、同じ音を二度書き起こさないようにする。
+ * - 長さはどちらも1.5秒。Silero VAD は小さい話し始めに0.3〜0.6秒、遅いときは1秒近く遅れて気づくため
+ *   （手元の比較で0.5秒では欠けが残り、1.5秒で0になった。OpenAI Realtime の prefix_padding_ms は300、
+ *   faster-whisper の speech_pad_ms は400で、同じ考え方を長めにしたもの）。
  */
 class SpeechOnset(
     sampleRate: Int = 16000,
-    preRollSec: Float = 0.6f,
-    padSec: Float = 0.5f,
+    preRollSec: Float = 1.5f,
+    padSec: Float = 1.5f,
 ) {
     private val preRollSamples = (sampleRate * preRollSec).toInt()
     val padSamples = (sampleRate * padSec).toInt()
