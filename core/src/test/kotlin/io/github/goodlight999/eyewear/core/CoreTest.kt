@@ -119,3 +119,50 @@ class ExtraNamesTest {
         assertEquals(listOf("a", "b"), AgentRouter.parseNames(" a、, ,b\n"))
     }
 }
+
+class SpeechOnsetTest {
+    private fun frame(v: Float) = FloatArray(512) { v }
+
+    @Test
+    fun keepsOnlyTheLastPartWhileTheGateIsClosed() {
+        val o = SpeechOnset(preRollSec = 0.1f) // 1600サンプル = 4フレームあれば足りる
+        repeat(10) { o.holdWhileClosed(frame(it.toFloat())) }
+        val held = o.takeHeld()
+        assertEquals(listOf(6f, 7f, 8f, 9f), held.map { it[0] })
+        assertTrue(o.takeHeld().isEmpty())
+    }
+
+    @Test
+    fun padsTheFrontOfASegmentFromWhatWasFed() {
+        val o = SpeechOnset(padSec = 0.064f) // 1024サンプル = 2フレーム
+        repeat(6) { o.recordFed(frame(it.toFloat())) }
+        // VAD が 4フレーム目（通し番号 2048）から切り出した
+        val seg = FloatArray(1024) { 9f }
+        val out = o.padFront(2048, seg)
+        assertEquals(2048, out.size)
+        assertEquals(2f, out[0])
+        assertEquals(3f, out[1023])
+        assertEquals(9f, out[1024])
+    }
+
+    @Test
+    fun doesNotRepeatTheEndOfThePreviousSegment() {
+        val o = SpeechOnset(padSec = 0.064f)
+        repeat(8) { o.recordFed(frame(it.toFloat())) }
+        o.padFront(512, FloatArray(1024) { 1f }) // 512〜1536 を使った
+        val out = o.padFront(2048, FloatArray(512) { 4f })
+        // 2048 の 1024 前は 1024 だが、前の区間の終わり 1536 までしか戻らない
+        assertEquals(1024, out.size)
+        assertEquals(3f, out[0])
+    }
+
+    @Test
+    fun cannotPadBeforeTheFirstSample() {
+        val o = SpeechOnset(padSec = 0.3f)
+        o.recordFed(frame(1f))
+        val seg = FloatArray(256) { 5f }
+        val out = o.padFront(256, seg)
+        assertEquals(512, out.size)
+        assertEquals(1f, out[0])
+    }
+}
