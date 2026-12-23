@@ -21,6 +21,8 @@ import io.github.goodlight999.eyewear.online.KeyVault
 import io.github.goodlight999.eyewear.online.SecretStore
 import io.github.goodlight999.eyewear.ui.AUTO_SAVE_MS
 import io.github.goodlight999.eyewear.ui.SecretField
+import io.github.goodlight999.eyewear.ui.pastedOver
+import io.github.goodlight999.eyewear.ui.validKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -241,6 +243,8 @@ class SettingsPersistenceTest {
         compose.setContent { if (shown) SecretField(s, ApiKeys.OPENAI, "キー") }
         compose.onNode(hasSetTextAction()).performTextInput("sk-proj-OldKeyAbcdefghij123")
         compose.mainClock.advanceTimeBy(AUTO_SAVE_MS * 2)
+        // 新しいキーをコピーして、欄に長押しで貼る（前の文字の後ろに入る）
+        app.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("", "sk-proj-NewKeyKlmnopqrst456"))
         compose.onNode(hasSetTextAction()).performTextInput("sk-proj-NewKeyKlmnopqrst456")
         compose.mainClock.advanceTimeBy(AUTO_SAVE_MS * 2)
         shown = false
@@ -252,15 +256,27 @@ class SettingsPersistenceTest {
     @Test fun keyShapeRules() {
         val gemini = "AIzaSyA1b2C3d4E5f6G7h8I9j0KlMnOpQrStUvW"
         assertEquals(39, gemini.length)
-        assertTrue(io.github.goodlight999.eyewear.ui.validKey(gemini))
+        assertTrue(validKey(gemini))
         // 本物の Gemini のキーの中に、たまたま AIza があっても通す
-        assertTrue(io.github.goodlight999.eyewear.ui.validKey("AIzaSyA1b2C3AIza5f6G7h8I9j0KlMnOpQrStUv"))
-        assertTrue(io.github.goodlight999.eyewear.ui.validKey("sk-proj-" + "a1B2_c3-D4".repeat(16)))
-        assertFalse(io.github.goodlight999.eyewear.ui.validKey(gemini + gemini))
-        assertFalse(io.github.goodlight999.eyewear.ui.validKey("https://example.com/AIzaSy1234567890"))
-        assertFalse(io.github.goodlight999.eyewear.ui.validKey("sk-proj-aaaaaaaaaaaaaaaaaaaaa" + "sk-proj-bbbbbbbbbbbbbbbbb"))
-        assertEquals("NEWKEY12345678901234567890", io.github.goodlight999.eyewear.ui.pastedOver("OLD", "OLDNEWKEY12345678901234567890"))
-        assertEquals("abcd", io.github.goodlight999.eyewear.ui.pastedOver("abc", "abcd"))
+        assertTrue(validKey("AIzaSyA1b2C3AIza5f6G7h8I9j0KlMnOpQrStUv"))
+        assertTrue(validKey("sk-proj-" + "a1B2_c3-D4".repeat(16)))
+        assertFalse(validKey(gemini + gemini))
+        assertFalse(validKey("https://example.com/AIzaSy1234567890"))
+        assertFalse(validKey("sk-proj-aaaaaaaaaaaaaaaaaaaaa" + "sk-proj-bbbbbbbbbbbbbbbbb"))
+        val k = "AIzaSyNewKey1234567890abcdefghijklmnopq"
+        val old = "AIzaSyOldKey1234567890abcdefghijklmnopq"
+        // 末尾・先頭・途中に貼ったら、貼ったキーだけ
+        assertEquals(k, pastedOver(old, old + k, k))
+        assertEquals(k, pastedOver(old, k + old, k))
+        assertEquals(k, pastedOver(old, old.take(10) + k + old.drop(10), k))
+        // 前半を打ってから後半を貼ったら、欄全体
+        assertEquals(k, pastedOver("AIzaSy", k, k.drop(6)))
+        // 自動入力などで欄ごと入れ替わった（クリップボードは関係ない）
+        assertEquals(k, pastedOver("AIza", k, "something else"))
+        // 打っているだけ
+        assertEquals("abcd", pastedOver("abc", "abcd", null))
+        // 違う2つの Gemini のキーがつながったものははねる
+        assertFalse(validKey(old + k))
     }
 
     @Test fun typingContinuesToSaveAfterAnEarlyDone() {

@@ -166,7 +166,7 @@ internal fun SecretField(settings: Settings, name: String, label: String) {
     Text(
         when {
             typing && rejected -> "× いまの入力は保存していません（${if (saved) "前のキーが保存済み" else "キーはまだ入っていません"}）"
-            typing && !validKey(text.trim()) && (replacing || saved) -> "○ いまの入力はキーの形ではないので保存しません（前のキーは保存済み）"
+            typing && !validKey(text.trim()) && replacing -> "○ いまの入力はキーの形ではないので保存しません（前のキーは保存済み）"
             typing && replacing -> "○ 入れ直したキーは、まだ保存していません。「保存」を押してください（前のキーは保存済み）"
             typing && !validKey(text.trim()) -> "○ 入力中（キーの形になったら自動で保存します${if (saved) "。前のキーは保存済み" else ""}）"
             typing -> "○ 入力中（手を止めると保存します）"
@@ -184,7 +184,10 @@ internal fun SecretField(settings: Settings, name: String, label: String) {
     OutlinedTextField(
         value = text,
         // 長押しで貼ったときは、前の文字に足さず、貼ったものだけにする（キーが2つつながらないように）
-        onValueChange = { text = pastedOver(text, it); note = null; rejected = false },
+        onValueChange = {
+            val clip = if (it.length - text.length >= MIN_KEY_LENGTH) clipboardText(context) else null
+            text = pastedOver(text, it, clip); note = null; rejected = false
+        },
         singleLine = true,
         visualTransformation = PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
@@ -194,9 +197,7 @@ internal fun SecretField(settings: Settings, name: String, label: String) {
     )
     Row {
         Button(onClick = {
-            val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip
-            val pasted = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-            val p = pasted.trim()
+            val p = clipboardText(context).orEmpty().trim()
             when {
                 p.isEmpty() -> { noteIsError = true; note = "コピーした文字がありません" }
                 // URL・メールアドレス・文章など、キーに見えないものは保存しない（保存済みのキーを消さないように）
@@ -243,16 +244,22 @@ internal fun validKey(s: String): Boolean {
 private const val GEMINI_KEY_LENGTH = 39
 private val OPENAI_PREFIXES = listOf("sk-proj-", "sk-svcacct-", "sk-admin-")
 
+private fun clipboardText(context: android.content.Context): String? = runCatching {
+    val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip
+    clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
+}.getOrNull()
+
+private val KEY_PREFIXES = listOf("AIza", "sk-")
+
 /**
- * 欄の文字が [old] から [new] に変わったとき、[MIN_KEY_LENGTH] 字以上がまとめて入った（貼り付けた）なら、
- * 前の文字に足さず、入ったものだけを返す。打っているとき（1字ずつ）はそのまま [new]。
+ * 欄の文字が [old] から [new] に変わったとき、[MIN_KEY_LENGTH] 字以上がまとめて入り、それがクリップボードの中身 [clip]
+ * （キーの形のもの）なら、前の文字に足さず貼ったものだけを返す。打っているとき、自動入力で欄ごと入れ替わったとき、
+ * キーの前半を打ってから後半を貼ったとき（欄全体がキーの形で、貼ったものがキーの頭で始まらない）は、そのまま [new]。
  */
-internal fun pastedOver(old: String, new: String): String {
+internal fun pastedOver(old: String, new: String, clip: String?): String {
     if (old.isEmpty() || new.length - old.length < MIN_KEY_LENGTH) return new
-    var p = 0
-    while (p < old.length && old[p] == new[p]) p++
-    var q = 0
-    while (q < old.length - p && old[old.length - 1 - q] == new[new.length - 1 - q]) q++
-    val inserted = new.substring(p, new.length - q)
-    return if (inserted.length >= MIN_KEY_LENGTH) inserted else new
+    val c = clip?.trim().orEmpty()
+    if (c.isEmpty() || c !in new || !validKey(c)) return new
+    if (validKey(new.trim()) && KEY_PREFIXES.none { c.startsWith(it) }) return new
+    return c
 }
