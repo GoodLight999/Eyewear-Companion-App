@@ -13,7 +13,7 @@ import javax.crypto.spec.GCMParameterSpec
 /** API キーの置き場。試験では暗号化しない置き場に差し替える。 */
 interface KeyVault {
     fun get(name: String): String?
-    override fun has(name: String): Boolean = get(name) != null
+    fun has(name: String): Boolean = get(name) != null
     fun put(name: String, value: String?): SecretStore.PutResult
 }
 
