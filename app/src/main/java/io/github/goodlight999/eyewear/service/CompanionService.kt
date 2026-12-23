@@ -55,6 +55,7 @@ import io.github.goodlight999.eyewear.util.Speaker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -333,8 +334,9 @@ class CompanionService : LifecycleService() {
             }
         } finally {
             heard.close()
-            // 書き起こし済みの分を訳し終えてから終わる（止められたときは一緒に止まる）
-            runCatching { translating.join() }
+            // 書き起こし済みの分を訳し終えてから終わる（止められたときは一緒に止まる）。
+            // 止められていても、訳している最中の翻訳が戻るのを待ってから直前の訳を消す（途中の訳が残らないように）
+            withContext(NonCancellable) { translating.join() }
             translator?.clearHistory()
         }
     }
