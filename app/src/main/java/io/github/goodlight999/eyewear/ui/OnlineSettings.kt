@@ -135,9 +135,13 @@ internal fun SecretField(settings: Settings, name: String, label: String) {
     /** [explicit] は「保存」・完了キー・「貼り付けて保存」で保存したとき。 */
     fun save(value: String, explicit: Boolean = false) {
         if (value.isBlank() || (!explicit && value == lastSaved)) return
-        // 保存済みのキーを自分で置き換えるときは、キーに見えないもの（うっかり打った1文字など）で消さない
-        if (explicit && saved && !looksLikeKey(value.trim())) {
+        // 保存済みのキーを、キーに見えないもの（うっかり打った1文字など）で消さない。
+        // 自分で保存するときはいつも、自動保存では保存済みのものがキーに見えるときに確かめる
+        // （打っている途中の短い文字は、続きや後ろ消しでそのまま置き換えてよい）
+        if (saved && !looksLikeKey(value.trim()) && (explicit || looksLikeKey(lastSaved.trim()))) {
             rejected = true; noteIsError = true; note = "キーに見えないので、保存済みのキーはそのままです"
+            // はねたあと、同じ入力を自動保存で入れないように
+            if (explicit) replacing = true
             return
         }
         val r = settings.setApiKey(name, value)

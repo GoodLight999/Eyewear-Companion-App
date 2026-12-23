@@ -306,7 +306,7 @@ class OnlineTranslatorTest {
         r.run(120_000, speech = false)
         // 話している途中で切れたので、黙っていてもすぐ繋いで送り直す（それは話し声とその前後だけ）
         assertEquals(2, r.links.size)
-        assertTrue(r.links[1].audioMs in 1_500.0..4_500.0, "${r.links[1].audioMs}")
+        assertTrue(r.links[1].audioMs in 1_500.0..2_600.0, "${r.links[1].audioMs}")
         r.run(320, speech = true)
         r.run(2_000, speech = false)
         assertEquals(3, r.links.size)

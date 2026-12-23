@@ -340,7 +340,7 @@ class OnlineTranslator(
                     val now = clock()
                     // 受け付けられる前に切れた接続に送った話し声は届いていない。それが溜めに残っていれば、
                     // 次に繋いだとき黙っていても送り直す（受け付け済みの接続の話し声は届いているので、黙っているなら送り直さない）
-                    // 話している途中か、話し終わりをまだ知らせていないうちに切れたときも、届いたか分からない話し声を送り直す
+                    // 話している途中か、話し終わりをまだ知らせていないうちに切れたときも、溜めに残っている直近の話し声（最後の約1.5秒と話し終わりのあと）を送り直す
                     if ((readyAt == 0L || wasStreaming) && sentSpeech && ring.any { it.replay && it.speech }) spokeWhileWaiting = true
                     // 繋がってしばらく安定していたなら、それまでの失敗は数えない
                     if (readyAt != 0L && now - readyAt >= params.stableMs) failures = 0

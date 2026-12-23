@@ -186,13 +186,32 @@ class SettingsPersistenceTest {
 
     @Test fun aStrayLetterSavedByHandDoesNotReplaceAnAutoSavedKey() {
         val s = Settings(app, PlainVault(app))
+        var shown by mutableStateOf(true)
         compose.mainClock.autoAdvance = false
-        compose.setContent { SecretField(s, ApiKeys.GEMINI_FREE, "キー") }
+        compose.setContent { if (shown) SecretField(s, ApiKeys.GEMINI_FREE, "キー") }
         compose.onNode(hasSetTextAction()).performTextInput("AIzaWholeKey1234567890")
         compose.mainClock.advanceTimeBy(AUTO_SAVE_MS * 2)
         // 全部選んで1文字に打ち替え、「保存」を押してしまう
         compose.onNode(hasSetTextAction()).performTextReplacement("a")
         compose.onNodeWithText("保存").performClick()
+        // 自動保存の時間と、画面を離れたときの保存まで進めても置き換わらない
+        compose.mainClock.advanceTimeBy(AUTO_SAVE_MS * 2)
+        shown = false
+        compose.mainClock.advanceTimeBy(100)
+        compose.waitForIdle()
+        assertEquals("AIzaWholeKey1234567890", Settings(app, PlainVault(app)).apiKey(ApiKeys.GEMINI_FREE))
+    }
+
+    @Test fun aStrayLetterLeftInTheFieldDoesNotReplaceAnAutoSavedKey() {
+        val s = Settings(app, PlainVault(app))
+        var shown by mutableStateOf(true)
+        compose.mainClock.autoAdvance = false
+        compose.setContent { if (shown) SecretField(s, ApiKeys.GEMINI_FREE, "キー") }
+        compose.onNode(hasSetTextAction()).performTextInput("AIzaWholeKey1234567890")
+        compose.mainClock.advanceTimeBy(AUTO_SAVE_MS * 2)
+        compose.onNode(hasSetTextAction()).performTextReplacement("a")
+        compose.mainClock.advanceTimeBy(AUTO_SAVE_MS * 2)
+        shown = false
         compose.mainClock.advanceTimeBy(100)
         compose.waitForIdle()
         assertEquals("AIzaWholeKey1234567890", Settings(app, PlainVault(app)).apiKey(ApiKeys.GEMINI_FREE))
