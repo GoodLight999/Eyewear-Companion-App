@@ -177,6 +177,14 @@ class Settings(context: Context) {
         get() = p.getBoolean("automationGoHome", true)
         set(v) = p.edit().putBoolean("automationGoHome", v).apply()
 
+    /**
+     * 翻訳を止めたら、翻訳の書き起こしと翻訳モデルをメモリから外すか。
+     * 外すと合わせて約1.5GB空くが、次に翻訳を始めるときに読み込み直す時間がかかる。
+     */
+    var releaseTranslateModelsOnStop: Boolean
+        get() = p.getBoolean("releaseTranslateModelsOnStop", true)
+        set(v) = p.edit().putBoolean("releaseTranslateModelsOnStop", v).apply()
+
     /** エージェント用の大きい書き起こしモデルを使わなくなってから外すまでの分数。0 で外さない。 */
     var unloadAgentAsrAfterMin: Int
         get() = p.getInt("unloadAgentAsrAfterMin", 10)

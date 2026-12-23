@@ -101,6 +101,10 @@ class CompanionService : LifecycleService() {
     private var agentAsr: CohereAsr? = null
     private var agentAsrId: String? = null
     private var unloadJob: Job? = null
+    /** 翻訳を止めたあと、翻訳のモデルを外す仕事。 */
+    private var translateUnloadJob: Job? = null
+    /** 最後に止めた翻訳の仕事（モデルを外す前に、使い終わるのを待つ）。 */
+    private var lastTranslateJob: Job? = null
     private var agentJob: Job? = null
     private val modelLock = Mutex()
 
@@ -174,12 +178,16 @@ class CompanionService : LifecycleService() {
 
     // ---------- 翻訳 ----------
 
+    /** 切り出した話し声と、切り出し終えた時刻（話し終わりの無音を待ち終えたとき）。 */
+    private class Segment(val samples: FloatArray, val endedAt: Long)
+
     private fun newSegmentChannel() =
-        Channel<FloatArray>(capacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        Channel<Segment>(capacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     private fun startTranslation() {
         translationRequested = true
         updateNotification()
+        translateUnloadJob?.cancel(); translateUnloadJob = null
         if (translateJob != null || agentJob != null) return
         voiceGuess.reset()
         Loudness.reset()
@@ -252,7 +260,9 @@ class CompanionService : LifecycleService() {
                         }
                         // 話し声と自分の読み上げを除いた音で、周りの騒音を測る（読み上げの自動音量に使う）
                         Loudness.hear(frame, ignore = segmenter.inSpeech || speaker.speaking)
-                        for (seg in segmenter.accept(frame)) segments.trySend(seg)
+                        for (seg in segmenter.accept(frame)) {
+                            segments.trySend(Segment(seg, android.os.SystemClock.elapsedRealtime()))
+                        }
                     }
                 } finally {
                     worker.cancel()
@@ -266,13 +276,17 @@ class CompanionService : LifecycleService() {
         }
     }
 
-    private suspend fun translateSegments(segments: Channel<FloatArray>) {
+    private suspend fun translateSegments(segments: Channel<Segment>) {
+        val base = "翻訳中: ${Languages.byPlamo(settings.sourceLang).label} → ${Languages.byPlamo(settings.targetLang).label}"
         try {
-            for (seg in segments) {
+            for (item in segments) {
                 currentCoroutineContext().ensureActive()
+                val seg = item.samples
                 val asr = translateAsr ?: continue
                 val tr = translator ?: continue
+                val t0 = android.os.SystemClock.elapsedRealtime()
                 val src = runCatching { asr.transcribe(seg) }.getOrDefault("")
+                val t1 = android.os.SystemClock.elapsedRealtime()
                 currentCoroutineContext().ensureActive()
                 if (src.isBlank()) continue
                 // 訳す先の言語（日本語など）で話された声は、訳さず読み上げもしない。書き起こしの文字で決める
@@ -301,6 +315,15 @@ class CompanionService : LifecycleService() {
                 }.getOrDefault("")
                 currentCoroutineContext().ensureActive()
                 if (out.isBlank()) continue
+                val t2 = android.os.SystemClock.elapsedRealtime()
+                // 端末でどこに時間がかかっているかを見られるように、直近の1件の内訳を状態に出す。
+                // 「話し終わりから」は、話し終わりの無音を待つ時間（翻訳では0.5秒）も含める
+                val fromEnd = (t2 - item.endedAt) / 1000f + 0.5f
+                AppState.setStatus(
+                    "$base（直近: 話し終わりから約${"%.1f".format(fromEnd)}秒。" +
+                        "書き起こし${"%.1f".format((t1 - t0) / 1000f)}秒・翻訳${"%.1f".format((t2 - t1) / 1000f)}秒・" +
+                        "待ち${"%.1f".format((t0 - item.endedAt) / 1000f)}秒、声${"%.1f".format(seg.size / 16000f)}秒分）",
+                )
                 AppState.add("訳", out)
                 if (settings.speakTranslation && AppState.mode.value == Mode.TRANSLATING) {
                     speaker.speak(out, settings.targetLang, gender = gender, rate = settings.speechRate / 100f)
@@ -314,6 +337,7 @@ class CompanionService : LifecycleService() {
     private fun pauseTranslation() {
         val job = translateJob
         translateJob = null
+        if (job != null) lastTranslateJob = job
         job?.cancel()
         translator?.cancel()
     }
@@ -327,6 +351,33 @@ class CompanionService : LifecycleService() {
             AppState.setMode(Mode.IDLE)
             AppState.setStatus("待機中")
             releaseWakeLock()
+            scheduleTranslateUnload()
+        }
+    }
+
+    /**
+     * 翻訳を止めたら、翻訳の書き起こしと翻訳モデルをメモリから外す（設定で切れる）。
+     * 使い終わるのを待ってから外し、外す前にもう一度、翻訳もエージェントも動いていないことを確かめる。
+     * そのあとで始まった翻訳やエージェントは、モデルの鍵を待ってから読み込み直すので、外したモデルを使うことはない。
+     */
+    private fun scheduleTranslateUnload() {
+        if (!settings.releaseTranslateModelsOnStop) return
+        translateUnloadJob?.cancel()
+        val last = lastTranslateJob
+        translateUnloadJob = scope.launch {
+            last?.join()
+            sessionLock.withLock {
+                modelLock.withLock {
+                    val idle = withContext(Dispatchers.Main) {
+                        translateJob == null && agentJob == null && !translationRequested
+                    }
+                    if (!idle) return@withLock
+                    val had = translateAsr != null || translator != null
+                    translateAsr?.release(); translateAsr = null; translateAsrId = null
+                    translator?.release(); translator = null; translatorId = null
+                    if (had) AppState.add("省電力", "翻訳のモデルをメモリから外しました（次に始めるときに読み込み直します）")
+                }
+            }
         }
     }
 
@@ -373,18 +424,31 @@ class CompanionService : LifecycleService() {
             "翻訳モデル", ModelCatalog.byId(settings.translatorModel) ?: ModelCatalog.PLAMO_08B, ModelCatalog.TRANSLATORS, st,
         ) ?: return false
         val lang = Languages.byPlamo(settings.sourceLang).cohere ?: "en"
+        val loadStart = android.os.SystemClock.elapsedRealtime()
+        var loaded = false
         if (translateAsr == null || translateAsr?.lang != lang || translateAsrId != asrSpec.id) {
+            loaded = true
             AppState.setStatus("書き起こしモデルを読み込み中")
             translateAsr?.release(); translateAsr = null
             translateAsr = CohereAsr(models.dir(asrSpec), lang, settings.asrThreads)
             translateAsrId = asrSpec.id
         }
+        val asrDone = android.os.SystemClock.elapsedRealtime()
         if (translator == null || translatorId != trSpec.id) {
+            loaded = true
             AppState.setStatus("翻訳モデルを読み込み中")
             translator?.release(); translator = null
             val gguf = File(models.dir(trSpec), trSpec.files.first().name)
             translator = PlamoTranslator(gguf, settings.llmThreads)
             translatorId = trSpec.id
+        }
+        if (loaded) {
+            val end = android.os.SystemClock.elapsedRealtime()
+            AppState.add(
+                "モデル",
+                "読み込みに${"%.1f".format((end - loadStart) / 1000f)}秒（書き起こし${"%.1f".format((asrDone - loadStart) / 1000f)}秒・" +
+                    "翻訳${"%.1f".format((end - asrDone) / 1000f)}秒）",
+            )
         }
         true
     }
@@ -487,6 +551,8 @@ class CompanionService : LifecycleService() {
             AppState.setMode(Mode.IDLE)
             AppState.setStatus("待機中")
             releaseWakeLock()
+            // エージェントの途中で翻訳を止めたときも、翻訳のモデルを外す
+            scheduleTranslateUnload()
         }
     }
 
