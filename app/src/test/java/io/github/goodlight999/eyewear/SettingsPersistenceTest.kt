@@ -168,7 +168,8 @@ class SettingsPersistenceTest {
         compose.setContent { if (shown) SecretField(s, ApiKeys.GEMINI_FREE, "キー") }
         compose.onNode(hasSetTextAction()).performTextInput("AIzaSyHalfTypedKey123")
         compose.mainClock.advanceTimeBy(AUTO_SAVE_MS * 2)
-        compose.onNode(hasSetTextAction()).performTextInput("RestOfTheKey456789")
+        // 続きを打つ（試験では、欄の文字を打ち終えた全体に入れ替えて真似る）
+        compose.onNode(hasSetTextAction()).performTextReplacement("AIzaSyHalfTypedKey123RestOfTheKey456789")
         compose.mainClock.advanceTimeBy(100)
         shown = false
         compose.mainClock.advanceTimeBy(100)
@@ -233,6 +234,35 @@ class SettingsPersistenceTest {
         assertEquals("AIzaWholeKey1234567890", Settings(app, PlainVault(app)).apiKey(ApiKeys.GEMINI_FREE))
     }
 
+    @Test fun pastingADifferentKeyOverAnAutoSavedOneSavesOnlyTheNewKey() {
+        val s = Settings(app, PlainVault(app))
+        var shown by mutableStateOf(true)
+        compose.mainClock.autoAdvance = false
+        compose.setContent { if (shown) SecretField(s, ApiKeys.OPENAI, "キー") }
+        compose.onNode(hasSetTextAction()).performTextInput("sk-proj-OldKeyAbcdefghij123")
+        compose.mainClock.advanceTimeBy(AUTO_SAVE_MS * 2)
+        compose.onNode(hasSetTextAction()).performTextInput("sk-proj-NewKeyKlmnopqrst456")
+        compose.mainClock.advanceTimeBy(AUTO_SAVE_MS * 2)
+        shown = false
+        compose.mainClock.advanceTimeBy(100)
+        compose.waitForIdle()
+        assertEquals("sk-proj-NewKeyKlmnopqrst456", Settings(app, PlainVault(app)).apiKey(ApiKeys.OPENAI))
+    }
+
+    @Test fun keyShapeRules() {
+        val gemini = "AIzaSyA1b2C3d4E5f6G7h8I9j0KlMnOpQrStUvW"
+        assertEquals(39, gemini.length)
+        assertTrue(io.github.goodlight999.eyewear.ui.validKey(gemini))
+        // 本物の Gemini のキーの中に、たまたま AIza があっても通す
+        assertTrue(io.github.goodlight999.eyewear.ui.validKey("AIzaSyA1b2C3AIza5f6G7h8I9j0KlMnOpQrStUv"))
+        assertTrue(io.github.goodlight999.eyewear.ui.validKey("sk-proj-" + "a1B2_c3-D4".repeat(16)))
+        assertFalse(io.github.goodlight999.eyewear.ui.validKey(gemini + gemini))
+        assertFalse(io.github.goodlight999.eyewear.ui.validKey("https://example.com/AIzaSy1234567890"))
+        assertFalse(io.github.goodlight999.eyewear.ui.validKey("sk-proj-aaaaaaaaaaaaaaaaaaaaa" + "sk-proj-bbbbbbbbbbbbbbbbb"))
+        assertEquals("NEWKEY12345678901234567890", io.github.goodlight999.eyewear.ui.pastedOver("OLD", "OLDNEWKEY12345678901234567890"))
+        assertEquals("abcd", io.github.goodlight999.eyewear.ui.pastedOver("abc", "abcd"))
+    }
+
     @Test fun typingContinuesToSaveAfterAnEarlyDone() {
         // 手で打っている途中で完了を押してはねられても、続きを打てば自動で保存される
         val s = Settings(app, PlainVault(app))
@@ -242,7 +272,9 @@ class SettingsPersistenceTest {
         compose.onNode(hasSetTextAction()).performTextInput("AIzaSyD")
         compose.onNode(hasSetTextAction()).performImeAction()
         compose.mainClock.advanceTimeBy(AUTO_SAVE_MS * 2)
-        compose.onNode(hasSetTextAction()).performTextInput("RestOfTheKey45678901234")
+        // 手で打つので、少しずつ入る（20字以上がまとめて入ると貼り付けとみなす）
+        compose.onNode(hasSetTextAction()).performTextReplacement("AIzaSyDRestOfTheKey")
+        compose.onNode(hasSetTextAction()).performTextReplacement("AIzaSyDRestOfTheKey45678901234")
         compose.mainClock.advanceTimeBy(100)
         shown = false
         compose.mainClock.advanceTimeBy(100)

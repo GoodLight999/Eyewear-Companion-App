@@ -166,6 +166,7 @@ internal fun SecretField(settings: Settings, name: String, label: String) {
     Text(
         when {
             typing && rejected -> "× いまの入力は保存していません（${if (saved) "前のキーが保存済み" else "キーはまだ入っていません"}）"
+            typing && !validKey(text.trim()) && (replacing || saved) -> "○ いまの入力はキーの形ではないので保存しません（前のキーは保存済み）"
             typing && replacing -> "○ 入れ直したキーは、まだ保存していません。「保存」を押してください（前のキーは保存済み）"
             typing && !validKey(text.trim()) -> "○ 入力中（キーの形になったら自動で保存します${if (saved) "。前のキーは保存済み" else ""}）"
             typing -> "○ 入力中（手を止めると保存します）"
@@ -182,7 +183,8 @@ internal fun SecretField(settings: Settings, name: String, label: String) {
     )
     OutlinedTextField(
         value = text,
-        onValueChange = { text = it; note = null; rejected = false },
+        // 長押しで貼ったときは、前の文字に足さず、貼ったものだけにする（キーが2つつながらないように）
+        onValueChange = { text = pastedOver(text, it); note = null; rejected = false },
         singleLine = true,
         visualTransformation = PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
@@ -231,7 +233,26 @@ internal fun validKey(s: String): Boolean {
     if (!looksLikeKey(s)) return false
     val half = s.length / 2
     if (s.length % 2 == 0 && s.substring(0, half) == s.substring(half)) return false
-    // Gemini のキーは AIza で始まる。2つ目の AIza があれば、キーが2つつながっている
-    if (s.startsWith("AIza") && s.indexOf("AIza", 1) >= 0) return false
+    // Gemini のキー（AIza で始まる39字）より長く、2つ目の AIza があれば、キーが2つつながっている
+    if (s.startsWith("AIza") && s.length > GEMINI_KEY_LENGTH && s.indexOf("AIza", 1) >= 0) return false
+    // OpenAI のキーの頭が、先頭のほかにもある
+    if (OPENAI_PREFIXES.any { s.indexOf(it, 1) >= 0 }) return false
     return true
+}
+
+private const val GEMINI_KEY_LENGTH = 39
+private val OPENAI_PREFIXES = listOf("sk-proj-", "sk-svcacct-", "sk-admin-")
+
+/**
+ * 欄の文字が [old] から [new] に変わったとき、[MIN_KEY_LENGTH] 字以上がまとめて入った（貼り付けた）なら、
+ * 前の文字に足さず、入ったものだけを返す。打っているとき（1字ずつ）はそのまま [new]。
+ */
+internal fun pastedOver(old: String, new: String): String {
+    if (old.isEmpty() || new.length - old.length < MIN_KEY_LENGTH) return new
+    var p = 0
+    while (p < old.length && old[p] == new[p]) p++
+    var q = 0
+    while (q < old.length - p && old[old.length - 1 - q] == new[new.length - 1 - q]) q++
+    val inserted = new.substring(p, new.length - q)
+    return if (inserted.length >= MIN_KEY_LENGTH) inserted else new
 }
