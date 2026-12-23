@@ -24,6 +24,9 @@ class OnlineUsage(private val clock: () -> Long = { System.nanoTime() / 1_000_00
         }
     }
 
+    /** 送った秒数と受け取った秒数を、同じ時点の値で読む。 */
+    fun totals(): Pair<Double, Double> = synchronized(lock) { inputSeconds to outputSeconds }
+
     fun addOutput(pcmBytes: Int, rate: Int) {
         synchronized(lock) { outputSeconds += pcmBytes / 2.0 / rate }
     }

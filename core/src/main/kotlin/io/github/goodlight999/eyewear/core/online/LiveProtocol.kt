@@ -103,16 +103,20 @@ internal fun classify(httpCode: Int?, message: String): FailKind {
     return when {
         httpCode == 401 || httpCode == 403 -> FailKind.AUTH
         httpCode == 429 -> FailKind.QUOTA
-        httpCode == 400 || httpCode == 404 -> FailKind.PROTOCOL
+        // 400 でもキーの誤りを返すことがあるので、文面を先に見る
         "api key" in m || "api_key" in m || "unauthenticated" in m || "permission" in m ||
             "unauthorized" in m || "invalid_api_key" in m -> FailKind.AUTH
         "quota" in m || "resource_exhausted" in m || "resource exhausted" in m ||
-            "rate limit" in m || "rate_limit" in m || "429" in m -> FailKind.QUOTA
+            "rate limit" in m || "rate_limit" in m || HTTP_429.containsMatchIn(m) -> FailKind.QUOTA
+        httpCode == 400 || httpCode == 404 -> FailKind.PROTOCOL
         httpCode != null && httpCode in 500..599 -> FailKind.SERVER
         httpCode == null -> FailKind.NETWORK
         else -> FailKind.SERVER
     }
 }
+
+/** 文面の中の「429」（ほかの数字の一部は除く）。 */
+private val HTTP_429 = Regex("(?<![0-9])429(?![0-9])")
 
 /**
  * Gemini Live API の翻訳（gemini-4-live-translate）。

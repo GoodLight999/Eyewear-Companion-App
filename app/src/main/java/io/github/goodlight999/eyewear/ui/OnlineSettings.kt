@@ -48,7 +48,11 @@ internal fun OnlineTranslateSettings(settings: Settings) {
             "Gemini Live Translate の無料枠で訳します。料金はかかりませんが、送った音と訳は Google の製品の改善に使われます（Gemini API の利用規約）。" +
                 "請求先アカウントを設定していないプロジェクトのキーを入れてください。請求先を設定したプロジェクトのキーだと、有料枠として料金がかかります。",
         )
-        Note("無料枠の上限は1分あたり2万トークン（音1秒が25トークン）です。上限の8割で知らせ、超えそうなときは音を送るのをしばらく止めます。一人の話し声だけなら、上限の1割ほどです。")
+        Note(
+            "無料枠の上限は1分あたり2万トークン（音1秒が25トークン）です。送った音を数え、上限の8割で知らせ、95%で送るのをしばらく止めます。" +
+                "ただ、一人の話し声では1分あたり多くても1,500トークン（上限の約7.5%）なので、ふつうはここまで届きません。" +
+                "Google から上限に達したと返されたときは、その場でオンラインを止めます（設定により端末の翻訳に切り替え）。",
+        )
         SecretField(settings, ApiKeys.GEMINI_FREE, "Gemini の無料枠のキー（Google AI Studio で作れます）")
     } else {
         Choice("有料枠で使う API", OnlineProvider.entries.map { it.label to it }, provider) {
@@ -86,6 +90,7 @@ internal fun OnlineTranslateSettings(settings: Settings) {
 internal fun SecretField(settings: Settings, name: String, label: String) {
     var saved by remember { mutableStateOf(settings.hasApiKey(name)) }
     var text by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
     Text(
         label + if (saved) "（保存済み）" else "（まだ入っていません）",
         fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -102,10 +107,13 @@ internal fun SecretField(settings: Settings, name: String, label: String) {
     )
     Row {
         TextButton(enabled = text.isNotBlank(), onClick = {
-            settings.setApiKey(name, text.trim())
-            text = ""
-            saved = true
+            error = settings.setApiKey(name, text)
+            if (error == null) {
+                text = ""
+                saved = true
+            }
         }) { Text("保存") }
-        if (saved) TextButton(onClick = { settings.setApiKey(name, null); saved = false }) { Text("消す") }
+        if (saved) TextButton(onClick = { settings.setApiKey(name, null); saved = false; error = null }) { Text("消す") }
     }
+    error?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error) }
 }

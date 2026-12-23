@@ -93,6 +93,29 @@ class WebSocketLinkTest {
     }
 
     @Test
+    fun noReplyToSetupBecomesAFailure() {
+        val fake = FakeServer().also { fakes += it }
+        server.enqueue(MockResponse().withWebSocketUpgrade(fake))
+        val ev = Events()
+        WebSocketLink(client, GeminiLiveProtocol("K", url = wsUrl("/ws")), LiveConfig("ja"), ev.q::put, readyWaitMs = 500)
+        fake.next() // 設定は届くが、返事をしない
+        assertEquals(FailKind.SERVER, assertIs<LiveEvent.Failed>(ev.next()).kind)
+    }
+
+    @Test
+    fun aNormalCloseFromTheServerCountsAsAFailure() {
+        val fake = FakeServer().also { fakes += it }
+        server.enqueue(MockResponse().withWebSocketUpgrade(fake))
+        val ev = Events()
+        WebSocketLink(client, GeminiLiveProtocol("K", url = wsUrl("/ws")), LiveConfig("ja"), ev.q::put)
+        fake.next()
+        fake.socket!!.send("""{"setupComplete":{}}""")
+        assertEquals(LiveEvent.Ready, ev.next())
+        fake.socket!!.close(1000, "bye")
+        assertEquals(FailKind.SERVER, assertIs<LiveEvent.Failed>(ev.next()).kind)
+    }
+
+    @Test
     fun handshakeRefusedIsClassified() {
         server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":{"message":"Incorrect API key provided"}}"""))
         val ev = Events()

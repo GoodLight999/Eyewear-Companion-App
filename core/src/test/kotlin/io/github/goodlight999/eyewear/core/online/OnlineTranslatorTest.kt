@@ -98,12 +98,12 @@ class OnlineTranslatorTest {
     }
 
     @Test
-    fun networkFailuresRetryThenGiveUp() {
+    fun networkFailuresRetryWithWaitsThenGiveUp() {
         val r = Rig()
-        repeat(2) {
+        repeat(4) {
             r.run(300, speech = true)
             r.links.last().onEvent(LiveEvent.Failed(FailKind.NETWORK, "down"))
-            r.run(3_000, speech = false)
+            r.run(10_000, speech = false)
         }
         r.settle()
         assertEquals(0, r.events.count { it is LiveEvent.Failed })
@@ -118,16 +118,70 @@ class OnlineTranslatorTest {
     }
 
     @Test
-    fun readyResetsTheFailureCount() {
+    fun reconnectWaitsAfterAFailure() {
+        val r = Rig()
+        r.run(300, speech = true)
+        r.links[0].onEvent(LiveEvent.Failed(FailKind.NETWORK, "down"))
+        // 1回目の失敗のあとは1秒待つ。そのあいだ話し続けても繋がない
+        r.run(900, speech = true)
+        assertEquals(1, r.links.size)
+        r.run(200, speech = true)
+        assertEquals(2, r.links.size)
+        // 待っていた間の音も、直近の溜めから送り直す（ここでは話し始めからの約1.3秒）
+        assertTrue(r.links[1].audioMs >= 1_200, "${r.links[1].audioMs}")
+        r.links[1].onEvent(LiveEvent.Failed(FailKind.NETWORK, "down"))
+        // 2回目は2秒待つ
+        r.run(1_900, speech = true)
+        assertEquals(2, r.links.size)
+        r.run(200, speech = true)
+        assertEquals(3, r.links.size)
+    }
+
+    @Test
+    fun aStableConnectionResetsTheFailureCount() {
+        val r = Rig()
+        repeat(8) {
+            r.run(300, speech = true)
+            r.links.last().onEvent(LiveEvent.Ready)
+            r.run(10_500, speech = true)
+            r.links.last().onEvent(LiveEvent.Failed(FailKind.SERVER, "blip"))
+            r.run(10_000, speech = false)
+        }
+        r.settle()
+        assertEquals(0, r.events.count { it is LiveEvent.Failed })
+    }
+
+    @Test
+    fun quickDropsAfterReadyStillCount() {
+        // 繋がってすぐ切られるのを繰り返しても、いつまでも繋ぎ直さない
         val r = Rig()
         repeat(5) {
             r.run(300, speech = true)
             r.links.last().onEvent(LiveEvent.Ready)
             r.links.last().onEvent(LiveEvent.Failed(FailKind.SERVER, "blip"))
-            r.run(3_000, speech = false)
+            r.run(10_000, speech = false)
         }
         r.settle()
-        assertEquals(0, r.events.count { it is LiveEvent.Failed })
+        assertEquals(1, r.events.count { it is LiveEvent.Failed })
+    }
+
+    @Test
+    fun aLinkThatCannotBeCreatedStopsWithoutLeakingTheMessage() {
+        val events = mutableListOf<LiveEvent>()
+        val sched = Executors.newSingleThreadScheduledExecutor()
+        var now = 0L
+        val t = OnlineTranslator(
+            GeminiLiveProtocol("k"),
+            LinkFactory { throw IllegalArgumentException("Unexpected char 0x200b in x-goog-api-key value: SECRET") },
+            { e -> synchronized(events) { events += e } },
+            clock = { now },
+            scheduler = sched,
+        )
+        repeat(10) { t.feed(FloatArray(512), true); now += 32 }
+        sched.submit {}.get(2, TimeUnit.SECONDS)
+        val f = assertIs<LiveEvent.Failed>(events.single())
+        assertEquals(FailKind.PROTOCOL, f.kind)
+        assertTrue("SECRET" !in f.message)
     }
 
     @Test

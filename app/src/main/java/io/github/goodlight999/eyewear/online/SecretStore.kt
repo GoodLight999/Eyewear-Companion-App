@@ -18,7 +18,8 @@ import javax.crypto.spec.GCMParameterSpec
 class SecretStore(context: Context) {
     private val p = context.getSharedPreferences("secrets", Context.MODE_PRIVATE)
 
-    fun has(name: String): Boolean = p.contains(name)
+    /** 保存してあり、しかも読めるか（端末の鍵が失われると、保存した文字列があっても読めない）。 */
+    fun has(name: String): Boolean = get(name) != null
 
     fun get(name: String): String? {
         val stored = p.getString(name, null) ?: return null
@@ -31,16 +32,24 @@ class SecretStore(context: Context) {
         }.getOrNull()
     }
 
-    fun put(name: String, value: String?) {
+    /** 保存する（空なら消す）。端末の鍵が使えなければ作り直して1回だけやり直し、それでもだめなら false。 */
+    fun put(name: String, value: String?): Boolean {
         if (value.isNullOrBlank()) {
             p.edit().remove(name).apply()
-            return
+            return true
         }
-        val c = Cipher.getInstance(TRANSFORM)
-        c.init(Cipher.ENCRYPT_MODE, key())
-        val ct = c.doFinal(value.toByteArray(Charsets.UTF_8))
-        val out = c.iv + ct
-        p.edit().putString(name, Base64.encodeToString(out, Base64.NO_WRAP)).apply()
+        fun encrypt(): String {
+            val c = Cipher.getInstance(TRANSFORM)
+            c.init(Cipher.ENCRYPT_MODE, key())
+            val ct = c.doFinal(value.toByteArray(Charsets.UTF_8))
+            return Base64.encodeToString(c.iv + ct, Base64.NO_WRAP)
+        }
+        val enc = runCatching { encrypt() }.recoverCatching {
+            runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(ALIAS) }
+            encrypt()
+        }.getOrNull() ?: return false
+        p.edit().putString(name, enc).apply()
+        return true
     }
 
     private fun key(): SecretKey {

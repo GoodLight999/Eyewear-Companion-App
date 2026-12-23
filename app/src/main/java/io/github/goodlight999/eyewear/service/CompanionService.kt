@@ -81,7 +81,7 @@ import java.io.File
  * - 無音のあいだは音量ゲートで VAD も書き起こしも動かさない
  * - 翻訳中は聞き取りと読み上げを同じ通話の経路（HFP）で回す。エージェントはメガネのマイクを話す数秒だけ開く
  * - オンライン翻訳では、端末の大きいモデルを読み込まず、話し声のあいだだけ音を送る
- * - 大きいモデル（エージェント用の書き起こし）は使わなくなったら外す
+ * - 大きいモデルは使わなくなったら外す（エージェント用の書き起こしは決めた分数のあと、翻訳のモデルは翻訳を止めたとき）
  * - CPU だけで動かす（GPU/NPU は起こさない）
  */
 class CompanionService : LifecycleService() {
@@ -191,7 +191,7 @@ class CompanionService : LifecycleService() {
     // ---------- 翻訳 ----------
 
     /** 切り出した話し声と、切り出し終えた時刻（話し終わりの無音を待ち終えたとき）。 */
-    private class Segment(val samples: FloatArray, val endedAt: Long)
+    private class Segment(val samples: FloatArray, val endedAt: Long, val silenceSec: Float)
 
     private fun newSegmentChannel() =
         Channel<Segment>(capacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
@@ -199,7 +199,8 @@ class CompanionService : LifecycleService() {
     private fun startTranslation() {
         translationRequested = true
         updateNotification()
-        translateUnloadJob?.cancel(); translateUnloadJob = null
+        // 端末の翻訳で始めるときだけ、モデルを外すのをやめる（オンラインなら外してかまわない）
+        if (settings.translateEngine == TranslateEngine.DEVICE) { translateUnloadJob?.cancel(); translateUnloadJob = null }
         if (translateJob != null || agentJob != null) return
         voiceGuess.reset()
         Loudness.reset()
@@ -227,6 +228,8 @@ class CompanionService : LifecycleService() {
         job.invokeOnCompletion {
             scope.launch(Dispatchers.Main.immediate) {
                 if (translateJob === job) stopTranslation()
+                // 止めたあとに、止められた仕事が状態の文字を上書きしていたら戻す
+                else if (translateJob == null && agentJob == null && !translationRequested) AppState.setStatus("待機中")
             }
         }
     }
@@ -238,16 +241,21 @@ class CompanionService : LifecycleService() {
         val cap = AudioCapture(this@CompanionService, headset)
         micLock.withLock {
             ensureActive()
-            val segmenter = SpeechSegmenter(vadPath, minSilenceSec = settings.segmentSilenceMs / 1000f, maxSpeechSec = CohereAsr.MAX_SECONDS)
+            val silenceSec = settings.segmentSilenceMs / 1000f
+            val segmenter = SpeechSegmenter(vadPath, minSilenceSec = silenceSec, maxSpeechSec = CohereAsr.MAX_SECONDS)
             try {
                 if (!openTranslateMic(cap)) return@coroutineScope
+                ensureActive()
                 AppState.setStatus("翻訳中: ${Languages.byPlamo(settings.sourceLang).label} → ${Languages.byPlamo(settings.targetLang).label}")
                 val worker = launch(Dispatchers.Default) { translateSegments(segments) }
                 var reportedLostMs = 0L
                 var lastCheck = android.os.SystemClock.elapsedRealtime()
                 try {
                     while (isActive) {
-                        val frame = cap.read() ?: break
+                        val frame = cap.read() ?: run {
+                            if (isActive) AppState.add("マイク", "マイクの音が途切れたので、翻訳を止めました")
+                            null
+                        } ?: break
                         val now = android.os.SystemClock.elapsedRealtime()
                         if (now - lastCheck >= 10_000) {
                             lastCheck = now
@@ -261,7 +269,7 @@ class CompanionService : LifecycleService() {
                         // 話し声と自分の読み上げを除いた音で、周りの騒音を測る（読み上げの自動音量に使う）
                         Loudness.hear(frame, ignore = segmenter.inSpeech || speaker.speaking)
                         for (seg in segmenter.accept(frame)) {
-                            segments.trySend(Segment(seg, android.os.SystemClock.elapsedRealtime()))
+                            segments.trySend(Segment(seg, android.os.SystemClock.elapsedRealtime(), silenceSec))
                         }
                     }
                 } finally {
@@ -360,7 +368,7 @@ class CompanionService : LifecycleService() {
         val t2 = android.os.SystemClock.elapsedRealtime()
         // 端末でどこに時間がかかっているかを見られるように、直近の1件の内訳を状態に出す。
         // 「話し終わりから」は、話し終わりの無音を待つ時間（設定の「話し終わりとみなす無音」）も含める
-        val fromEnd = (t2 - h.item.endedAt) / 1000f + settings.segmentSilenceMs / 1000f
+        val fromEnd = (t2 - h.item.endedAt) / 1000f + h.item.silenceSec
         val wait = (h.t0 - h.item.endedAt) + (t1b - h.t1)
         AppState.setStatus(
             "$base（直近: 話し終わりから約${"%.1f".format(fromEnd)}秒。" +
@@ -396,16 +404,27 @@ class CompanionService : LifecycleService() {
         val vadPath = models.file(ModelCatalog.VAD, "silero_vad.onnx").absolutePath
         val cap = AudioCapture(this@CompanionService, headset)
         val failed = java.util.concurrent.atomic.AtomicReference<LiveEvent.Failed?>(null)
+        var ownReason: String? = null
         micLock.withLock {
+            ensureActive()
             val segmenter = SpeechSegmenter(vadPath, minSilenceSec = 0.5f, maxSpeechSec = CohereAsr.MAX_SECONDS)
             var player: OnlinePlayer? = null
             val src = TranscriptJoiner()
             val out = TranscriptJoiner()
             val lastText = java.util.concurrent.atomic.AtomicLong(0L)
             val greeted = java.util.concurrent.atomic.AtomicBoolean(false)
+            // 止めたあとに届いた訳（OpenAI は閉じ終わるまで最長15秒届く）は記録にも声にも出さない
+            val ended = java.util.concurrent.atomic.AtomicBoolean(false)
             try {
                 if (!openTranslateMic(cap)) return@withLock
-                val p = OnlinePlayer(cap.inCommunication, speed = settings.speechRate / 100f, levelDb = { Loudness.speechDb(settings) })
+                ensureActive()
+                val p = runCatching {
+                    OnlinePlayer(cap.inCommunication, speed = settings.speechRate / 100f, levelDb = { Loudness.speechDb(settings) })
+                }.getOrElse {
+                    ownReason = "訳の声を流す準備ができませんでした（${it.javaClass.simpleName}）"
+                    failed.set(LiveEvent.Failed(FailKind.PROTOCOL, ownReason!!))
+                    return@withLock
+                }
                 player = p
                 val target = Languages.byPlamo(settings.targetLang).label
                 val base = "オンライン翻訳中（${plan.label}）: 相手の言葉は自動で判別 → $target"
@@ -417,7 +436,8 @@ class CompanionService : LifecycleService() {
                 val t = OnlineTranslator(
                     plan.protocol,
                     WebSocketLink.connector(plan.protocol, plan.cfg),
-                    { e ->
+                    listener@{ e ->
+                        if (ended.get() && e !is LiveEvent.Failed) return@listener
                         when (e) {
                             LiveEvent.Ready -> if (greeted.compareAndSet(false, true)) {
                                 AppState.add("オンライン翻訳", "繋がりました")
@@ -447,16 +467,19 @@ class CompanionService : LifecycleService() {
                 var lastSaved = 0.0 to 0.0
                 var lastCheck = android.os.SystemClock.elapsedRealtime()
                 fun saveUsage() {
-                    val u = t.usage
-                    val dIn = u.inputSeconds - lastSaved.first
-                    val dOut = u.outputSeconds - lastSaved.second
-                    lastSaved = u.inputSeconds to u.outputSeconds
+                    val now = t.usage.totals()
+                    val dIn = now.first - lastSaved.first
+                    val dOut = now.second - lastSaved.second
+                    lastSaved = now
                     val cost = if (plan.tier == OnlineTier.PAID) OnlineUsage.costUsd(plan.provider, dIn, dOut, plan.cfg.sourceTranscript) else 0.0
                     settings.addOnlineUsage(dIn, dOut, cost)
                 }
                 try {
                     while (isActive && failed.get() == null) {
-                        val frame = cap.read() ?: break
+                        val frame = cap.read() ?: run {
+                            if (isActive) AppState.add("マイク", "マイクの音が途切れたので、翻訳を止めました")
+                            null
+                        } ?: break
                         val speech = run {
                             segmenter.accept(frame)
                             segmenter.inSpeech
@@ -479,8 +502,12 @@ class CompanionService : LifecycleService() {
                         }
                     }
                 } finally {
+                    ended.set(true)
                     t.stop()
                     saveUsage()
+                    // 文の終わりの記号が来ないまま残った文字も記録に出す
+                    synchronized(src) { src.flush() }?.let { AppState.add("原文", it) }
+                    synchronized(out) { out.flush() }?.let { AppState.add("訳", it) }
                 }
             } finally {
                 player?.release()
@@ -492,7 +519,7 @@ class CompanionService : LifecycleService() {
         val f = failed.get() ?: return@coroutineScope false
         AppState.add(
             "オンライン翻訳",
-            when (f.kind) {
+            ownReason ?: when (f.kind) {
                 FailKind.AUTH -> "APIキーが受け付けられませんでした。キーを確かめてください（${f.message}）"
                 FailKind.QUOTA -> if (plan.tier == OnlineTier.FREE) "無料枠の上限に達しました（${f.message}）" else "上限か残高の不足で止まりました（${f.message}）"
                 FailKind.PROTOCOL -> "設定が受け付けられませんでした（${f.message}）"
@@ -604,6 +631,7 @@ class CompanionService : LifecycleService() {
         val asrDone = android.os.SystemClock.elapsedRealtime()
         if (translator == null || translatorId != trSpec.id) {
             loaded = true
+            currentCoroutineContext().ensureActive()
             AppState.setStatus("翻訳モデルを読み込み中")
             translator?.release(); translator = null
             val gguf = File(models.dir(trSpec), trSpec.files.first().name)

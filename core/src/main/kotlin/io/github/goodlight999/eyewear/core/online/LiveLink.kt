@@ -6,9 +6,9 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
-import java.util.Timer
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
-import kotlin.concurrent.schedule
 
 /** 1本の接続。音を送り、届いたことを [LiveEvent] で返す。 */
 interface LiveLink {
@@ -36,6 +36,8 @@ class WebSocketLink(
     private val onEvent: (LiveEvent) -> Unit,
     /** きれいに閉じるのを待つ最長ミリ秒。 */
     private val closeWaitMs: Long = 15_000,
+    /** 繋いでから設定を受け付けられる（Ready）まで待つ最長ミリ秒。来なければ失敗にする。 */
+    private val readyWaitMs: Long = 20_000,
 ) : LiveLink {
     private val lock = Any()
     private var ready = false
@@ -44,6 +46,7 @@ class WebSocketLink(
     private val pending = ArrayDeque<String>()
     private var pendingAudioBytes = 0L
     private val ws: WebSocket
+    private var readyTimer: ScheduledFuture<*>? = null
 
     init {
         val req = Request.Builder().url(protocol.url).apply {
@@ -61,11 +64,11 @@ class WebSocketLink(
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 webSocket.close(1000, null)
-                finish(if (closing) LiveEvent.Closed else protocol.closedBy(code, reason))
+                finish(remoteClosed(code, reason))
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                finish(if (closing) LiveEvent.Closed else protocol.closedBy(code, reason))
+                finish(remoteClosed(code, reason))
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -76,6 +79,18 @@ class WebSocketLink(
                 finish(protocol.failure(response?.code, msg))
             }
         })
+        // 開いたのに設定への返事が来ないまま、音をためて待ち続けないように
+        readyTimer = timers.schedule({
+            val stuck = synchronized(lock) { !ready && !ended && !closing }
+            if (stuck) { ws.cancel(); finish(LiveEvent.Failed(FailKind.SERVER, "設定への返事がありませんでした")) }
+        }, readyWaitMs, TimeUnit.MILLISECONDS)
+    }
+
+    /** 向こうから閉じられたとき。こちらが閉じたのでなければ、正常な閉じ方でも失敗として数える（繋ぎ直しの嵐を防ぐ）。 */
+    private fun remoteClosed(code: Int, reason: String): LiveEvent {
+        if (closing) return LiveEvent.Closed
+        val e = protocol.closedBy(code, reason)
+        return if (e == LiveEvent.Closed) LiveEvent.Failed(FailKind.SERVER, "向こうが接続を閉じました（$code）") else e
     }
 
     private fun handle(text: String) {
@@ -93,7 +108,10 @@ class WebSocketLink(
                     if (first) onEvent(e)
                 }
                 is LiveEvent.Failed -> { ws.cancel(); finish(e) }
-                LiveEvent.Closed -> { ws.close(1000, null); finish(e) }
+                LiveEvent.Closed -> {
+                    ws.close(1000, null)
+                    finish(if (closing) e else LiveEvent.Failed(FailKind.SERVER, "向こうがセッションを閉じました"))
+                }
                 else -> onEvent(e)
             }
         }
@@ -105,6 +123,7 @@ class WebSocketLink(
             ended = true
             pending.clear()
         }
+        readyTimer?.cancel(false)
         onEvent(e)
     }
 
@@ -139,7 +158,7 @@ class WebSocketLink(
             ws.send(msg)
         }
         // 向こうが閉じ終わりを返さないときは待ちきれずに切る
-        Timer(true).schedule(closeWaitMs) { ws.cancel() }
+        timers.schedule({ if (synchronized(lock) { !ended }) { ws.cancel(); finish(LiveEvent.Closed) } }, closeWaitMs, TimeUnit.MILLISECONDS)
     }
 
     override fun cancel() {
@@ -149,6 +168,11 @@ class WebSocketLink(
     }
 
     companion object {
+        /** 時間切れの見張り（すべての接続で1本のスレッドを使い回す）。 */
+        private val timers = Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "live-link-timer").apply { isDaemon = true }
+        }
+
         /** 翻訳用の OkHttp。WebSocket は読み取りの時間切れを使わない（音が届かない時間がある）。 */
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)

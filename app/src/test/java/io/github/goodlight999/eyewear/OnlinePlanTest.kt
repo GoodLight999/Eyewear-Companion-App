@@ -46,6 +46,13 @@ class OnlinePlanTest {
         assertTrue(r.exceptionOrNull()!!.message!!.contains("OpenAI のキー"))
     }
 
+    @Test fun keysWithFullWidthCharactersAreRejected() {
+        val s = Settings(app)
+        val err = s.setApiKey(ApiKeys.GEMINI_FREE, "ＡＢＣ123")
+        assertTrue(err!!.contains("使えない文字"))
+        assertTrue(!s.hasApiKey(ApiKeys.GEMINI_FREE))
+    }
+
     @Test fun usageIsCountedPerDay() {
         val s = Settings(app)
         s.addOnlineUsage(30.0, 20.0, 0.01)

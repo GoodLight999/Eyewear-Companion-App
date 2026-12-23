@@ -54,7 +54,14 @@ class OnlinePlayer(
                 .onFailure { Log.w(TAG, "速さを変えられませんでした", it) }
         }
         runCatching { boost = LoudnessEnhancer(track.audioSessionId) }
-        track.play()
+        try {
+            track.play()
+        } catch (e: Exception) {
+            // 作れても鳴らせなければ、片付けてから知らせる
+            runCatching { boost?.release() }
+            runCatching { track.release() }
+            throw e
+        }
         writer = thread(name = "online-player", isDaemon = true) {
             while (running) {
                 val chunk = runCatching { queue.take() }.getOrNull() ?: break

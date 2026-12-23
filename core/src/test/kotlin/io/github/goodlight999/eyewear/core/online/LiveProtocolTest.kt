@@ -91,6 +91,9 @@ class LiveProtocolTest {
         assertEquals(FailKind.QUOTA, p.failure(429, "Too Many Requests").kind)
         assertEquals(FailKind.NETWORK, p.failure(null, "Unable to resolve host").kind)
         assertEquals(FailKind.SERVER, p.failure(503, "Service Unavailable").kind)
+        // 400 でもキーの誤りの文面なら鍵の問題、ほかの数字の中の 429 は上限扱いにしない
+        assertEquals(FailKind.AUTH, p.failure(400, "API key not valid").kind)
+        assertEquals(FailKind.SERVER, (p.closedBy(1011, "took 1429ms") as LiveEvent.Failed).kind)
     }
 
     @Test

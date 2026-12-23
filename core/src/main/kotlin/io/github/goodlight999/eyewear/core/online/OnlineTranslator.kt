@@ -15,8 +15,10 @@ data class GateParams(
     val tailMs: Int = 2000,
     /** 話し声がこの長さ続かなければ接続を閉じる（Gemini は何も送らないと120秒で切る）。 */
     val idleCloseMs: Long = 60_000,
-    /** 続けて繋がらなかったらあきらめる回数。 */
-    val maxFailures: Int = 3,
+    /** 続けて繋がらなかったらあきらめる回数（繋ぎ直す前に 1, 2, 4, 8 秒と待つので、あきらめるまで約15秒）。 */
+    val maxFailures: Int = 5,
+    /** 繋がってからこの長さ続けば、失敗の回数を数え直す。 */
+    val stableMs: Long = 10_000,
     /** 無料枠の、1分あたりの入力トークンの上限（null なら見ない）。 */
     val freeTpmLimit: Int? = null,
     /** 上限のこの割合で知らせる。 */
@@ -54,6 +56,8 @@ class OnlineTranslator(
     private var shuttingDown = false
     private var warned = false
     private var pausedForQuota = false
+    private var readyAt = 0L
+    private var retryAt = 0L
     private val ring = ArrayDeque<Frame>()
     private var ringMs = 0.0
     private val upsampler = if (protocol.inputRate == 24_000) Upsampler16to24() else null
@@ -85,12 +89,12 @@ class OnlineTranslator(
             if (speech) {
                 lastSpeechAt = now
                 if (link == null) {
-                    link = openLink()
+                    // 失敗のあとは少し待ってから繋ぎ直す（そのあいだの音は直近の溜めに残る）
+                    if (now < retryAt) return
+                    link = openLinkSafely() ?: return
                     chunker.reset()
                 }
-                if (state != State.STREAMING) {
-                    state = State.STREAMING
-                }
+                state = State.STREAMING
                 sendUnsent()
             } else when (state) {
                 State.STREAMING -> {
@@ -147,6 +151,16 @@ class OnlineTranslator(
         runCatching { scheduler.execute { listener(e) } }
     }
 
+    /** 接続を作る。作るところで例外が出たら（キーに使えない文字があるなど）あきらめる。例外の文面は出さない（キーが入ることがある）。 */
+    private fun openLinkSafely(): LiveLink? = try {
+        openLink()
+    } catch (e: Exception) {
+        stopped = true
+        state = State.IDLE
+        notify(LiveEvent.Failed(FailKind.PROTOCOL, "接続を作れませんでした（キーに使えない文字が入っているかもしれません）"))
+        null
+    }
+
     private fun openLink(): LiveLink {
         var self: LiveLink? = null
         val l = factory.open { e -> onLinkEvent({ self }, e) }
@@ -157,13 +171,13 @@ class OnlineTranslator(
     private fun onLinkEvent(who: () -> LiveLink?, e: LiveEvent) {
         val from = who()
         when (e) {
-            LiveEvent.Ready -> synchronized(lock) { if (from === link) failures = 0 }
+            LiveEvent.Ready -> synchronized(lock) { if (from === link) readyAt = clock() }
             is LiveEvent.Audio -> usage.addOutput(e.pcm.size, e.sampleRate)
             is LiveEvent.GoAway -> {
                 synchronized(lock) {
                     if (stopped || from !== link || from == null) return@synchronized
                     // 新しい接続に移る。古いほうは、送った分の訳が届くのを少し待ってから閉じる
-                    link = if (state == State.STREAMING) openLink() else null
+                    link = if (state == State.STREAMING) openLinkSafely() else null
                     if (link == null) state = State.IDLE
                     runCatching { scheduler.schedule({ from.close() }, OLD_LINK_GRACE_MS, TimeUnit.MILLISECONDS) }
                         .onFailure { from.close() }
@@ -184,7 +198,12 @@ class OnlineTranslator(
                     link = null
                     state = State.IDLE
                     replayRing()
+                    val now = clock()
+                    // 繋がってしばらく安定していたなら、それまでの失敗は数えない
+                    if (readyAt != 0L && now - readyAt >= params.stableMs) failures = 0
+                    readyAt = 0L
                     failures++
+                    retryAt = now + minOf(8_000L, 1_000L shl (failures - 1).coerceAtMost(3))
                     e.kind.fatal || failures >= params.maxFailures
                 }
                 if (giveUp) {
