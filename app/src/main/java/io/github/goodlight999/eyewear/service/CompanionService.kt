@@ -119,6 +119,8 @@ class CompanionService : LifecycleService() {
     private var lastTranslateJob: Job? = null
     private var agentJob: Job? = null
     private val modelLock = Mutex()
+    /** 端末の翻訳（書き起こしと翻訳のモデルを使う）が動いているあいだ true。オンライン翻訳のあいだは false。 */
+    @Volatile private var deviceTranslating = false
 
     override fun onCreate() {
         super.onCreate()
@@ -213,10 +215,16 @@ class CompanionService : LifecycleService() {
                     if (settings.translateEngine != TranslateEngine.DEVICE) {
                         // オンラインで翻訳する。使えなかったときだけ、設定に従って端末の翻訳に切り替える
                         if (!runOnline()) return@withLock
+                        currentCoroutineContext().ensureActive()
                         if (!settings.onlineFallback) return@withLock
                         AppState.add("オンライン翻訳", "端末の翻訳に切り替えます")
                     }
-                    if (ensureTranslateModels()) recordTranslation()
+                    deviceTranslating = true
+                    try {
+                        if (ensureTranslateModels()) recordTranslation()
+                    } finally {
+                        deviceTranslating = false
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -561,17 +569,16 @@ class CompanionService : LifecycleService() {
         val last = lastTranslateJob
         translateUnloadJob = scope.launch {
             last?.join()
-            sessionLock.withLock {
-                modelLock.withLock {
-                    val idle = withContext(Dispatchers.Main) {
-                        translateJob == null && agentJob == null && !translationRequested
-                    }
-                    if (!idle) return@withLock
-                    val had = translateAsr != null || translator != null
-                    translateAsr?.release(); translateAsr = null; translateAsrId = null
-                    translator?.release(); translator = null; translatorId = null
-                    if (had) AppState.add("省電力", "翻訳のモデルをメモリから外しました（次に始めるときに読み込み直します）")
-                }
+            // 翻訳の仕事の鍵（sessionLock）は取らない。オンライン翻訳はその鍵を持ったまま動くが、端末のモデルは使わないので外してよい。
+            // 端末の翻訳が使っている最中（deviceTranslating）と、エージェントが動いているときは外さない。
+            // そのあとで始まる端末の翻訳やエージェントは、モデルの鍵（modelLock）を待ってから読み込み直す
+            modelLock.withLock {
+                val idle = withContext(Dispatchers.Main) { !deviceTranslating && agentJob == null }
+                if (!idle) return@withLock
+                val had = translateAsr != null || translator != null
+                translateAsr?.release(); translateAsr = null; translateAsrId = null
+                translator?.release(); translator = null; translatorId = null
+                if (had) AppState.add("省電力", "翻訳のモデルをメモリから外しました（次に始めるときに読み込み直します）")
             }
         }
     }
@@ -623,6 +630,7 @@ class CompanionService : LifecycleService() {
         var loaded = false
         if (translateAsr == null || translateAsr?.lang != lang || translateAsrId != asrSpec.id) {
             loaded = true
+            currentCoroutineContext().ensureActive()
             AppState.setStatus("書き起こしモデルを読み込み中")
             translateAsr?.release(); translateAsr = null
             translateAsr = CohereAsr(models.dir(asrSpec), lang, settings.asrThreads)
@@ -816,6 +824,7 @@ class CompanionService : LifecycleService() {
         val t = translateAsr
         if (spec.id == translateAsrId && t != null && t.lang == "ja") return t
         if (agentAsr == null || agentAsrId != spec.id) {
+            currentCoroutineContext().ensureActive()
             AppState.setStatus("書き起こしモデルを読み込み中")
             agentAsr?.release(); agentAsr = null
             agentAsr = CohereAsr(models.dir(spec), "ja", settings.asrThreads)

@@ -138,6 +138,37 @@ class OnlineTranslatorTest {
     }
 
     @Test
+    fun speechDuringTheWaitIsSentAfterwards() {
+        val r = Rig()
+        r.run(300, speech = true)
+        r.links[0].onEvent(LiveEvent.Failed(FailKind.NETWORK, "down"))
+        r.links[0].onEvent(LiveEvent.Failed(FailKind.NETWORK, "down")) // 古い接続の二度目の知らせは数えない
+        // 待つあいだに「はい」とだけ言って黙る
+        r.run(320, speech = true)
+        r.run(2_000, speech = false)
+        // 待ち終えたら、黙っていても繋いで、待つあいだの話し声を送る
+        assertEquals(2, r.links.size)
+        assertTrue(r.links[1].audioMs >= 1_500, "${r.links[1].audioMs}")
+    }
+
+    @Test
+    fun aStableConnectionThatClosesCleanlyResetsTheCount() {
+        val r = Rig()
+        repeat(8) {
+            r.run(300, speech = true)
+            r.links.last().onEvent(LiveEvent.Failed(FailKind.SERVER, "blip"))
+            r.run(10_000, speech = false)
+            r.run(300, speech = true)
+            r.links.last().onEvent(LiveEvent.Ready)
+            r.run(11_000, speech = true)
+            r.links.last().onEvent(LiveEvent.Closed)
+            r.run(1_000, speech = false)
+        }
+        r.settle()
+        assertEquals(0, r.events.count { it is LiveEvent.Failed })
+    }
+
+    @Test
     fun aStableConnectionResetsTheFailureCount() {
         val r = Rig()
         repeat(8) {

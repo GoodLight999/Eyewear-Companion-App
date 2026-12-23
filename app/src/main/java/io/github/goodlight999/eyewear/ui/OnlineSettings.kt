@@ -108,7 +108,7 @@ internal fun SecretField(settings: Settings, name: String, label: String) {
     Row {
         TextButton(enabled = text.isNotBlank(), onClick = {
             error = settings.setApiKey(name, text)
-            if (error == null) {
+            if (error == null || error!!.startsWith("保存しました")) {
                 text = ""
                 saved = true
             }

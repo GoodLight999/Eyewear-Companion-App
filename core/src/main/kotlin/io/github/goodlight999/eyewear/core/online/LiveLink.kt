@@ -81,8 +81,14 @@ class WebSocketLink(
         })
         // 開いたのに設定への返事が来ないまま、音をためて待ち続けないように
         readyTimer = timers.schedule({
-            val stuck = synchronized(lock) { !ready && !ended && !closing }
-            if (stuck) { ws.cancel(); finish(LiveEvent.Failed(FailKind.SERVER, "設定への返事がありませんでした")) }
+            // 返事が来ていないことの確かめと終わりの印を、同じ鍵の中で済ませる（入れ違いで届いた Ready と争わない）
+            val stuck = synchronized(lock) {
+                if (!ready && !ended && !closing) { ended = true; pending.clear(); true } else false
+            }
+            if (stuck) {
+                onEvent(LiveEvent.Failed(FailKind.SERVER, "設定への返事がありませんでした"))
+                ws.cancel()
+            }
         }, readyWaitMs, TimeUnit.MILLISECONDS)
     }
 
@@ -90,7 +96,10 @@ class WebSocketLink(
     private fun remoteClosed(code: Int, reason: String): LiveEvent {
         if (closing) return LiveEvent.Closed
         val e = protocol.closedBy(code, reason)
-        return if (e == LiveEvent.Closed) LiveEvent.Failed(FailKind.SERVER, "向こうが接続を閉じました（$code）") else e
+        if (e != LiveEvent.Closed) return e
+        // 正常な閉じ方でも、理由に鍵の誤りや上限が書いてあればそれとして扱う
+        val k = classify(null, reason)
+        return LiveEvent.Failed(if (k == FailKind.AUTH || k == FailKind.QUOTA) k else FailKind.SERVER, reason.ifBlank { "向こうが接続を閉じました（$code）" })
     }
 
     private fun handle(text: String) {

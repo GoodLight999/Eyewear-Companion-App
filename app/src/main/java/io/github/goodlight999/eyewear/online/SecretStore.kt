@@ -32,11 +32,18 @@ class SecretStore(context: Context) {
         }.getOrNull()
     }
 
-    /** 保存する（空なら消す）。端末の鍵が使えなければ作り直して1回だけやり直し、それでもだめなら false。 */
-    fun put(name: String, value: String?): Boolean {
+    /** 保存の結果。 */
+    enum class PutResult { OK, FAILED, KEY_RESET }
+
+    /**
+     * 保存する（空なら消す）。端末の鍵でうまく暗号化できなければ、まず同じ鍵でもう1回やり直す。
+     * それでもだめで、しかも保存済みのほかのキーもどれも読めない（鍵が本当に壊れている）ときだけ、鍵を作り直して保存し、
+     * 読めなくなった古いキーを消して [PutResult.KEY_RESET] を返す。ほかのキーが読めるうちは鍵を消さない。
+     */
+    fun put(name: String, value: String?): PutResult {
         if (value.isNullOrBlank()) {
             p.edit().remove(name).apply()
-            return true
+            return PutResult.OK
         }
         fun encrypt(): String {
             val c = Cipher.getInstance(TRANSFORM)
@@ -44,12 +51,16 @@ class SecretStore(context: Context) {
             val ct = c.doFinal(value.toByteArray(Charsets.UTF_8))
             return Base64.encodeToString(c.iv + ct, Base64.NO_WRAP)
         }
-        val enc = runCatching { encrypt() }.recoverCatching {
-            runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(ALIAS) }
-            encrypt()
-        }.getOrNull() ?: return false
-        p.edit().putString(name, enc).apply()
-        return true
+        runCatching { encrypt() }.recoverCatching { encrypt() }.getOrNull()?.let {
+            p.edit().putString(name, it).apply()
+            return PutResult.OK
+        }
+        val others = p.all.keys.filter { it != name }
+        if (others.any { get(it) != null }) return PutResult.FAILED
+        runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(ALIAS) }
+        val enc = runCatching { encrypt() }.getOrNull() ?: return PutResult.FAILED
+        p.edit().apply { others.forEach { remove(it) } }.putString(name, enc).apply()
+        return if (others.isEmpty()) PutResult.OK else PutResult.KEY_RESET
     }
 
     private fun key(): SecretKey {

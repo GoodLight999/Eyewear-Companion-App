@@ -58,6 +58,8 @@ class OnlineTranslator(
     private var pausedForQuota = false
     private var readyAt = 0L
     private var retryAt = 0L
+    /** 繋ぎ直しを待つあいだに話し声があった（待ち終えたら、黙っていても繋いで送る）。 */
+    private var spokeWhileWaiting = false
     private val ring = ArrayDeque<Frame>()
     private var ringMs = 0.0
     private val upsampler = if (protocol.inputRate == 24_000) Upsampler16to24() else null
@@ -79,18 +81,20 @@ class OnlineTranslator(
             val now = clock()
             val f = Frame(pcm, sent = false)
             ring.addLast(f); ringMs += frameMs
-            // 直近 preRollMs ぶんだけ残す
+            // 直近 preRollMs ぶんだけ残す。繋ぎ直しを待っているあいだは、待つあいだの話し声も落とさないよう長めに残す
+            val keepMs = if (link == null && (now < retryAt || spokeWhileWaiting)) maxOf(params.preRollMs, WAIT_RING_MS) else params.preRollMs
             while (ring.size > 1) {
                 val firstMs = ring.first().pcm.size * 1000.0 / 2 / protocol.inputRate
-                if (ringMs - firstMs < params.preRollMs) break
+                if (ringMs - firstMs < keepMs) break
                 ringMs -= firstMs
                 ring.removeFirst()
             }
-            if (speech) {
-                lastSpeechAt = now
+            if (speech || (spokeWhileWaiting && link == null && now >= retryAt)) {
+                if (speech) lastSpeechAt = now
                 if (link == null) {
-                    // 失敗のあとは少し待ってから繋ぎ直す（そのあいだの音は直近の溜めに残る）
-                    if (now < retryAt) return
+                    // 失敗のあとは少し待ってから繋ぎ直す（待つあいだの音は溜めに残し、繋いだら送る）
+                    if (now < retryAt) { spokeWhileWaiting = true; return }
+                    spokeWhileWaiting = false
                     link = openLinkSafely() ?: return
                     chunker.reset()
                 }
@@ -169,7 +173,8 @@ class OnlineTranslator(
     }
 
     private fun onLinkEvent(who: () -> LiveLink?, e: LiveEvent) {
-        val from = who()
+        // 接続を作っている最中に知らせが届いたときも、作り終えてから読む（feed は鍵を持ったまま接続を作る）
+        val from = synchronized(lock) { who() }
         when (e) {
             LiveEvent.Ready -> synchronized(lock) { if (from === link) readyAt = clock() }
             is LiveEvent.Audio -> usage.addOutput(e.pcm.size, e.sampleRate)
@@ -187,7 +192,12 @@ class OnlineTranslator(
             }
             LiveEvent.IdleClosed, LiveEvent.Closed -> {
                 synchronized(lock) {
-                    if (from === link) { link = null; state = State.IDLE; chunker.reset() }
+                    if (from === link) {
+                        link = null; state = State.IDLE; chunker.reset()
+                        // 繋がってしばらく安定していた接続がきれいに終わったなら、それまでの失敗は数えない
+                        if (readyAt != 0L && clock() - readyAt >= params.stableMs) failures = 0
+                        readyAt = 0L
+                    }
                 }
                 if (e == LiveEvent.Closed) return
             }
@@ -241,5 +251,7 @@ class OnlineTranslator(
 
     companion object {
         const val OLD_LINK_GRACE_MS = 5_000L
+        /** 繋ぎ直しを待つあいだに溜めておく最長の音（待つのは最長8秒）。 */
+        const val WAIT_RING_MS = 10_000
     }
 }

@@ -275,7 +275,11 @@ class Settings(context: Context) {
         if (value.isNullOrBlank()) { secrets.put(name, null); return null }
         val cleaned = value.filterNot { it.isWhitespace() || Character.getType(it) == Character.FORMAT.toInt() }
         if (cleaned.isEmpty() || cleaned.any { it.code !in 0x21..0x7e }) return "キーに使えない文字（全角文字など）が入っています。貼り付け直してください"
-        return if (secrets.put(name, cleaned)) null else "端末の鍵でキーを暗号化できませんでした。もう一度試してください"
+        return when (secrets.put(name, cleaned)) {
+            SecretStore.PutResult.OK -> null
+            SecretStore.PutResult.FAILED -> "端末の鍵でキーを暗号化できませんでした。もう一度試してください"
+            SecretStore.PutResult.KEY_RESET -> "保存しました。端末の鍵が壊れていたので作り直しました。ほかに入れていたキーは読めなくなったので、入れ直してください"
+        }
     }
 
     /** 今日オンラインに送った音・受け取った音の秒数と、料金の目安（米ドル、有料枠のぶんだけ）。 */
