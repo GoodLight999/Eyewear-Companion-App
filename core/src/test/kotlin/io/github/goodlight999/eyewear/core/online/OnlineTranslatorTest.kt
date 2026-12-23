@@ -168,6 +168,20 @@ class OnlineTranslatorTest {
     }
 
     @Test
+    fun aDropWhileSilentDoesNotReconnectOnItsOwn() {
+        // 受け付け済みの接続が、話し終わって黙っているあいだに切れても、黙っているうちは繋ぎ直さない（無音を送らない）
+        val r = Rig()
+        r.run(500, speech = true)
+        r.links[0].onEvent(LiveEvent.Ready)
+        r.run(3_000, speech = false)
+        r.links[0].onEvent(LiveEvent.Failed(FailKind.NETWORK, "down"))
+        r.run(20_000, speech = false)
+        assertEquals(1, r.links.size)
+        r.settle()
+        assertEquals(0, r.events.count { it is LiveEvent.Failed })
+    }
+
+    @Test
     fun aStableConnectionThatClosesCleanlyResetsTheCount() {
         val r = Rig()
         repeat(8) {

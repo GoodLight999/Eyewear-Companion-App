@@ -146,6 +146,8 @@ class CompanionService : LifecycleService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
+        // 終了の途中に届いた命令は受けない（古い仕事の後片付けと新しい仕事が重ならないように）
+        if (tearingDown) return START_NOT_STICKY
         try {
             goForeground()
         } catch (e: RuntimeException) {

@@ -185,6 +185,8 @@ class OnlineTranslator(
                     if (stopped || from !== link || from == null) return@synchronized
                     // 新しい接続に移る。古いほうは、送った分の訳が届くのを少し待ってから閉じる
                     link = if (state == State.STREAMING) openLinkSafely() else null
+                    // 新しい接続は、受け付けられるまで「まだ」として扱う
+                    readyAt = 0L
                     if (link == null) state = State.IDLE
                     runCatching { scheduler.schedule({ from.close() }, OLD_LINK_GRACE_MS, TimeUnit.MILLISECONDS) }
                         .onFailure { from.close() }
@@ -211,11 +213,12 @@ class OnlineTranslator(
                     state = State.IDLE
                     replayRing()
                     val now = clock()
+                    // 受け付けられる前に切れた接続に送った話し声は届いていない。それが溜めに残っていれば、
+                    // 次に繋いだとき黙っていても送り直す（受け付け済みの接続の話し声は届いているので、黙っているなら送り直さない）
+                    if (readyAt == 0L && now - lastSpeechAt <= ringMs) spokeWhileWaiting = true
                     // 繋がってしばらく安定していたなら、それまでの失敗は数えない
                     if (readyAt != 0L && now - readyAt >= params.stableMs) failures = 0
                     readyAt = 0L
-                    // 溜めの範囲に話し声があれば、次に繋いだとき黙っていても送り直す
-                    if (now - lastSpeechAt <= WAIT_RING_MS) spokeWhileWaiting = true
                     failures++
                     retryAt = now + minOf(8_000L, 1_000L shl (failures - 1).coerceAtMost(3))
                     e.kind.fatal || failures >= params.maxFailures

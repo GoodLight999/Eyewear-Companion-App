@@ -266,14 +266,14 @@ class Settings(context: Context) {
     /** API キーは暗号化して別の場所に置く（[SecretStore]）。画面には保存済みかどうかだけ出す。 */
     fun apiKey(name: String): String? = secrets.get(name)
     fun hasApiKey(name: String): Boolean = secrets.has(name)
+    /** キーを保存した結果。[saved] が false なら保存していない。[message] は画面に出す知らせ（なければ null）。 */
+    data class KeySave(val saved: Boolean, val message: String? = null)
+
     /**
      * キーを保存する。
      * 貼り付けで混じりやすい空白や見えない文字は取り除き、それ以外の半角英数記号でない文字が残るものははねる
      * （通信のヘッダーに入れられず、エラーの文面にキーが出てしまうため）。
      */
-    /** キーを保存した結果。[saved] が false なら保存していない。[message] は画面に出す知らせ（なければ null）。 */
-    data class KeySave(val saved: Boolean, val message: String? = null)
-
     fun setApiKey(name: String, value: String?): KeySave {
         if (value.isNullOrBlank()) { secrets.put(name, null); return KeySave(false) }
         val cleaned = value.filterNot { it.isWhitespace() || Character.getType(it) == Character.FORMAT.toInt() }
