@@ -242,7 +242,7 @@ private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
             TextButton(onClick = {
                 sample()
                 if (settings.voiceMode == VoiceMode.MATCH_SPEAKER) {
-                    AppState.add("読み上げ", "話している人に合わせる設定では、声の高さから女性・男性の声を選びます（試しは女性の声）")
+                    AppState.add("読み上げ", "話している人に合わせる設定では、声の特徴と高さから女性・男性の声を選びます（試しは女性の声）")
                 }
             }) { Text("読み上げを試す") }
             NumberField("前の訳をいくつ参考にするか", settings.historyTurns) { settings.historyTurns = it.coerceIn(0, 8) }
@@ -303,6 +303,8 @@ private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
                         ModelCatalog.byId(settings.translateAsrModel),
                         ModelCatalog.byId(settings.translatorModel),
                         ModelCatalog.byId(settings.agentAsrModel),
+                        // 読み上げの声を話している人に合わせるときは、声の男女を見分けるモデルも取る
+                        ModelCatalog.SPEAKER_VOICE.takeIf { settings.voiceMode == VoiceMode.MATCH_SPEAKER },
                     )
                     val n = ModelJobs.downloadAll(context, selected)
                     AppState.add("モデル", if (n == 0) "選んでいるモデルはどれも保存済みか取得中です" else "選んでいるモデル${n}件の取得を頼みました")

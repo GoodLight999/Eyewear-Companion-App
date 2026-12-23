@@ -70,7 +70,20 @@ object ModelCatalog {
         files = listOf(hf("pfnet/plamo-3-translate-2b-GGUF", "plamo-3-translate-2b-Q4_0.gguf", 1_700 * MB)),
     )
 
-    val ALL = listOf(VAD, COHERE_NANO, COHERE_2B, PLAMO_08B, PLAMO_2B)
+    /** 読み上げの声を話している人に合わせるとき、男女を見分けるのに使う（話者の声の特徴を出すモデル）。 */
+    val SPEAKER_VOICE = ModelSpec(
+        id = "campplus-speaker",
+        label = "3D-Speaker CAM++（声の男女の見分け）",
+        note = "約28MB。読み上げる声を「話している人の声に合わせる」ときに使う。ないときは声の高さだけで決める。",
+        files = listOf(
+            ModelFile(
+                "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
+                "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx", 28 * MB,
+            )
+        ),
+    )
+
+    val ALL = listOf(VAD, COHERE_NANO, COHERE_2B, PLAMO_08B, PLAMO_2B, SPEAKER_VOICE)
     val ASR = listOf(COHERE_NANO, COHERE_2B)
     val TRANSLATORS = listOf(PLAMO_08B, PLAMO_2B)
 

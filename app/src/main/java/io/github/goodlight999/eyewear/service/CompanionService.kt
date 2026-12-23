@@ -45,6 +45,7 @@ import io.github.goodlight999.eyewear.model.ModelSpec
 import io.github.goodlight999.eyewear.core.ModelChoice
 import io.github.goodlight999.eyewear.core.ModelStatus
 import io.github.goodlight999.eyewear.core.SpeakerVoiceGuess
+import io.github.goodlight999.eyewear.asr.VoiceGenderEstimator
 import io.github.goodlight999.eyewear.core.VoiceGender
 import io.github.goodlight999.eyewear.core.VoicePitch
 import io.github.goodlight999.eyewear.model.ModelManager
@@ -106,6 +107,8 @@ class CompanionService : LifecycleService() {
     private var translateAsrId: String? = null
     private var translateAsr: CohereAsr? = null
     @Volatile private var translator: PlamoTranslator? = null
+    /** 読み上げの声の男女を見分ける（「話している人の声に合わせる」でモデルがあるときだけ読み込む）。 */
+    private var voiceGender: VoiceGenderEstimator? = null
     private var translatorId: String? = null
     private val voiceGuess = SpeakerVoiceGuess()
 
@@ -185,7 +188,7 @@ class CompanionService : LifecycleService() {
         lifetime.invokeOnCompletion {
             Dispatchers.IO.dispatch(kotlin.coroutines.EmptyCoroutineContext, Runnable {
                 speaker.release()
-                translateAsr?.release(); agentAsr?.release(); translator?.release()
+                translateAsr?.release(); agentAsr?.release(); translator?.release(); voiceGender?.release()
                 headset.release()
             })
         }
@@ -347,7 +350,7 @@ class CompanionService : LifecycleService() {
                     AppState.add("${own.label}（訳さない）", src)
                     continue
                 }
-                // 読み上げる声は、元の声の高さで決める（訳さない自分の声は数えない）
+                // 読み上げる声は、元の声の特徴と高さで決める（訳さない自分の声は数えない）
                 val gender = if (settings.speakTranslation) voiceFor(seg) else null
                 AppState.add("原文", src)
                 heard.send(Heard(item, src, gender, t0, t1))
@@ -589,13 +592,19 @@ class CompanionService : LifecycleService() {
                 val had = translateAsr != null || translator != null
                 translateAsr?.release(); translateAsr = null; translateAsrId = null
                 translator?.release(); translator = null; translatorId = null
+                voiceGender?.release(); voiceGender = null
                 if (had) AppState.add("省電力", "翻訳のモデルをメモリから外しました（次に始めるときに読み込み直します）")
             }
         }
     }
 
     private fun voiceFor(seg: FloatArray): VoiceGender? = when (settings.voiceMode) {
-        VoiceMode.MATCH_SPEAKER -> voiceGuess.update(VoicePitch.medianHz(seg))
+        // 声の特徴のモデルがあればそれで見分け、なければ声の高さだけで決める
+        VoiceMode.MATCH_SPEAKER -> {
+            val g = voiceGender
+            if (g != null) voiceGuess.updateProbability(runCatching { g.femaleProbability(seg) }.getOrNull())
+            else voiceGuess.update(VoicePitch.medianHz(seg))
+        }
         VoiceMode.FEMALE -> VoiceGender.FEMALE
         VoiceMode.MALE -> VoiceGender.MALE
         VoiceMode.ENGINE_DEFAULT -> null
@@ -656,6 +665,13 @@ class CompanionService : LifecycleService() {
             val gguf = File(models.dir(trSpec), trSpec.files.first().name)
             translator = PlamoTranslator(gguf, settings.llmThreads)
             translatorId = trSpec.id
+        }
+        // 読み上げの声を話している人に合わせるときだけ、男女を見分けるモデルも読み込む（なければ声の高さで決める）
+        if (settings.voiceMode == VoiceMode.MATCH_SPEAKER && voiceGender == null && models.isReady(ModelCatalog.SPEAKER_VOICE)) {
+            val f = File(models.dir(ModelCatalog.SPEAKER_VOICE), ModelCatalog.SPEAKER_VOICE.files.first().name)
+            voiceGender = runCatching { VoiceGenderEstimator(f.absolutePath) }
+                .onFailure { AppState.add("読み上げ", "声の男女を見分けるモデルを読み込めなかったので、声の高さで決めます") }
+                .getOrNull()
         }
         if (loaded) {
             val end = android.os.SystemClock.elapsedRealtime()
