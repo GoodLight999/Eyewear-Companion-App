@@ -234,6 +234,24 @@ class OnlineTranslatorTest {
     }
 
     @Test
+    fun aStableConnectionWeCloseForSilenceAlsoResetsTheCount() {
+        // 一度の失敗のあと、安定した接続をこちらから黙って閉じたら、失敗の数え直しになる（離れた失敗が5回続きに数えられない）
+        val r = Rig(GateParams(idleCloseMs = 15_000, maxFailures = 2))
+        repeat(3) {
+            r.run(500, speech = true)
+            val l = r.links.last()
+            l.onEvent(LiveEvent.Failed(FailKind.NETWORK, "down"))
+            r.run(9_000, speech = false)
+            r.run(500, speech = true)
+            r.links.last().onEvent(LiveEvent.Ready)
+            r.run(16_000, speech = false)
+            assertTrue(r.links.last().closed)
+        }
+        r.settle()
+        assertEquals(0, r.events.count { it is LiveEvent.Failed })
+    }
+
+    @Test
     fun aDropWhileSilentDoesNotReconnectOnItsOwn() {
         // 受け付け済みの接続が、話し終わって黙っているあいだに切れても、黙っているうちは繋ぎ直さない（無音を送らない）
         val r = Rig()

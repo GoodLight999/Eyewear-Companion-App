@@ -125,16 +125,23 @@ class OnlineTranslator(
                     }
                 }
                 State.HOLDING -> if (now - lastSpeechAt >= params.idleCloseMs) {
-                    link?.close(); link = null
+                    closeIdle(now)
                     state = State.IDLE
                 }
                 // 先に繋いでおいた接続も、話し声がないまま idleCloseMs たったら閉じる（音は送っていない）
                 State.IDLE -> if (link != null && warm && now - warmAt >= params.idleCloseMs) {
-                    link?.close(); link = null
+                    closeIdle(now)
                     warm = false
                 }
             }
         }
+    }
+
+    /** 黙っているので、こちらから接続を閉じる。しばらく安定していた接続なら、それまでの失敗は数えない。 */
+    private fun closeIdle(now: Long) {
+        if (readyAt != 0L && now - readyAt >= params.stableMs) failures = 0
+        link?.close(); link = null
+        readyAt = 0L
     }
 
     /**
