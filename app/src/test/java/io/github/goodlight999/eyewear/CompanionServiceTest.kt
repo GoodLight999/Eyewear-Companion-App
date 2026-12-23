@@ -8,6 +8,7 @@ import androidx.test.core.app.ApplicationProvider
 import io.github.goodlight999.eyewear.service.CompanionService
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -60,6 +61,23 @@ class CompanionServiceTest {
         start(CompanionService.ACTION_TRANSLATE_START)
         waitFor("モデルがないという知らせ") { logged("まだ端末にありません") }
         waitFor("待機に戻る") { AppState.mode.value == Mode.IDLE }
+    }
+
+    @Test fun onlineWithoutKeySaysSoAndFallsBackToTheDevice() {
+        Settings(app).translateEngine = TranslateEngine.ONLINE_FREE
+        start(CompanionService.ACTION_TRANSLATE_START)
+        waitFor("キーがないという知らせ") { logged("Gemini の無料枠のキーが入っていません") }
+        waitFor("端末の翻訳に切り替える知らせ") { logged("端末の翻訳に切り替えます") }
+        waitFor("端末のモデルがないという知らせ") { logged("まだ端末にありません") }
+        waitFor("待機に戻る") { AppState.mode.value == Mode.IDLE }
+    }
+
+    @Test fun onlineWithoutKeyStopsWhenFallbackIsOff() {
+        Settings(app).apply { translateEngine = TranslateEngine.ONLINE_PAID; onlineFallback = false }
+        start(CompanionService.ACTION_TRANSLATE_START)
+        waitFor("キーがないという知らせ") { logged("Gemini の有料枠のキーが入っていません") }
+        waitFor("待機に戻る") { AppState.mode.value == Mode.IDLE }
+        assertFalse(logged("端末の翻訳に切り替えます"))
     }
 
     @Test fun agentFromTheGlassesWithoutModelsSaysSoAndReturnsToIdle() {

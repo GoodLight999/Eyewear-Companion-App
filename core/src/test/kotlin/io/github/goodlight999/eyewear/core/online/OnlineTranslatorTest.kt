@@ -1,0 +1,162 @@
+package io.github.goodlight999.eyewear.core.online
+
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
+
+class OnlineTranslatorTest {
+    private class FakeLink(val onEvent: (LiveEvent) -> Unit) : LiveLink {
+        val audio = mutableListOf<ByteArray>()
+        var ends = 0
+        var closed = false
+        override fun sendAudio(pcm: ByteArray) { audio += pcm }
+        override fun endOfSpeech() { ends++ }
+        override fun close() { closed = true }
+        override fun cancel() { closed = true }
+        val audioMs: Double get() = audio.sumOf { it.size } / 2.0 / 16
+    }
+
+    private class Rig(params: GateParams = GateParams(), protocol: LiveProtocol = GeminiLiveProtocol("k")) {
+        var now = 0L
+        val links = mutableListOf<FakeLink>()
+        val events = mutableListOf<LiveEvent>()
+        val scheduler = Executors.newSingleThreadScheduledExecutor()
+        val t = OnlineTranslator(
+            protocol,
+            LinkFactory { cb -> FakeLink(cb).also { links += it } },
+            { e -> synchronized(events) { events += e } },
+            params,
+            OnlineUsage { now },
+            { now },
+            scheduler,
+        )
+        /** 32ミリ秒のフレームを [ms] ぶん流す。 */
+        fun run(ms: Int, speech: Boolean) {
+            repeat(ms / 32) {
+                t.feed(FloatArray(512), speech)
+                now += 32
+            }
+        }
+        fun settle() { scheduler.submit {}.get(2, TimeUnit.SECONDS) }
+    }
+
+    @Test
+    fun silenceNeverConnects() {
+        val r = Rig()
+        r.run(10_000, speech = false)
+        assertTrue(r.links.isEmpty())
+    }
+
+    @Test
+    fun speechSendsPreRollThenTailThenStops() {
+        val r = Rig()
+        r.run(3_000, speech = false)
+        r.run(1_000, speech = true)
+        assertEquals(1, r.links.size)
+        val l = r.links[0]
+        // 話し始めの前の約1.5秒と、話し声の1秒が届いている（100ミリ秒ずつに区切るので端数は残る）
+        assertTrue(l.audioMs in 2_300.0..2_600.0, "${l.audioMs}")
+        r.run(1_920, speech = false)
+        assertEquals(0, l.ends)
+        r.run(200, speech = false)
+        assertEquals(1, l.ends)
+        val sent = l.audioMs
+        // 話し終わりの2秒を送ったら止まる
+        r.run(5_000, speech = false)
+        assertEquals(sent, l.audioMs)
+        assertTrue(!l.closed)
+        // 次の話し声は同じ接続で、直前の1.5秒から送る
+        r.run(320, speech = true)
+        assertEquals(1, r.links.size)
+        assertTrue(l.audioMs - sent in 1_700.0..1_900.0, "${l.audioMs - sent}")
+    }
+
+    @Test
+    fun longSilenceClosesAndNextSpeechReconnects() {
+        val r = Rig(GateParams(idleCloseMs = 10_000))
+        r.run(500, speech = true)
+        r.run(11_000, speech = false)
+        assertTrue(r.links[0].closed)
+        r.run(500, speech = true)
+        assertEquals(2, r.links.size)
+    }
+
+    @Test
+    fun goAwayMovesToANewLinkWhileTalking() {
+        val r = Rig()
+        r.run(500, speech = true)
+        val old = r.links[0]
+        old.onEvent(LiveEvent.GoAway(50.0))
+        assertEquals(2, r.links.size)
+        r.run(500, speech = true)
+        assertTrue(r.links[1].audio.isNotEmpty())
+        // 古い接続は少し待ってから閉じる（ここではまだ閉じていない）
+        assertTrue(!old.closed)
+    }
+
+    @Test
+    fun networkFailuresRetryThenGiveUp() {
+        val r = Rig()
+        repeat(2) {
+            r.run(300, speech = true)
+            r.links.last().onEvent(LiveEvent.Failed(FailKind.NETWORK, "down"))
+            r.run(3_000, speech = false)
+        }
+        r.settle()
+        assertEquals(0, r.events.count { it is LiveEvent.Failed })
+        r.run(300, speech = true)
+        r.links.last().onEvent(LiveEvent.Failed(FailKind.NETWORK, "down"))
+        r.settle()
+        assertIs<LiveEvent.Failed>(r.events.last())
+        // あきらめたあとは繋がない
+        val n = r.links.size
+        r.run(1_000, speech = true)
+        assertEquals(n, r.links.size)
+    }
+
+    @Test
+    fun readyResetsTheFailureCount() {
+        val r = Rig()
+        repeat(5) {
+            r.run(300, speech = true)
+            r.links.last().onEvent(LiveEvent.Ready)
+            r.links.last().onEvent(LiveEvent.Failed(FailKind.SERVER, "blip"))
+            r.run(3_000, speech = false)
+        }
+        r.settle()
+        assertEquals(0, r.events.count { it is LiveEvent.Failed })
+    }
+
+    @Test
+    fun wrongKeyStopsAtOnce() {
+        val r = Rig()
+        r.run(300, speech = true)
+        r.links[0].onEvent(LiveEvent.Failed(FailKind.AUTH, "API key not valid"))
+        assertEquals(FailKind.AUTH, assertIs<LiveEvent.Failed>(r.events.last()).kind)
+    }
+
+    @Test
+    fun freeTierPausesNearTheLimit() {
+        // 上限を小さくして試す: 1分あたり 500 トークン ＝ 20秒ぶんの音
+        val r = Rig(GateParams(freeTpmLimit = 500))
+        r.run(30_000, speech = true)
+        r.settle()
+        val notices = r.events.filterIsInstance<LiveEvent.Notice>().map { it.message }
+        assertTrue(notices.any { "近づいています" in it }, "$notices")
+        assertTrue(notices.any { "止めます" in it }, "$notices")
+        // 送ったのは上限の95%（19秒）ほどまで
+        assertTrue(r.links[0].audioMs < 19_500, "${r.links[0].audioMs}")
+    }
+
+    @Test
+    fun openAiGets24kHzIn200msChunks() {
+        val r = Rig(protocol = OpenAiTranslateProtocol("k"))
+        r.run(1_000, speech = true)
+        val l = r.links[0]
+        assertTrue(l.audio.all { it.size == 24_000 * 2 / 5 })
+        assertTrue(l.audio.isNotEmpty())
+    }
+}

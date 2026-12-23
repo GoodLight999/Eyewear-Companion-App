@@ -1,0 +1,167 @@
+package io.github.goodlight999.eyewear.core.online
+
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString
+import java.util.Timer
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.schedule
+
+/** 1本の接続。音を送り、届いたことを [LiveEvent] で返す。 */
+interface LiveLink {
+    fun sendAudio(pcm: ByteArray)
+    fun endOfSpeech()
+    /** 送り終えた分の訳を受け取ってから閉じる。 */
+    fun close()
+    /** すぐ切る。 */
+    fun cancel()
+}
+
+/** 接続を作る。[onEvent] は接続のスレッドから呼ばれる。 */
+fun interface LinkFactory {
+    fun open(onEvent: (LiveEvent) -> Unit): LiveLink
+}
+
+/**
+ * OkHttp の WebSocket で繋ぐ。設定を送り、受け付けられる（[LiveEvent.Ready]）までは音を手元にためておく。
+ * 終わりの知らせ（失敗・切断・閉じ終わり）は1回だけ出す。
+ */
+class WebSocketLink(
+    client: OkHttpClient,
+    private val protocol: LiveProtocol,
+    private val cfg: LiveConfig,
+    private val onEvent: (LiveEvent) -> Unit,
+    /** きれいに閉じるのを待つ最長ミリ秒。 */
+    private val closeWaitMs: Long = 15_000,
+) : LiveLink {
+    private val lock = Any()
+    private var ready = false
+    private var ended = false
+    private var closing = false
+    private val pending = ArrayDeque<String>()
+    private var pendingAudioBytes = 0L
+    private val ws: WebSocket
+
+    init {
+        val req = Request.Builder().url(protocol.url).apply {
+            protocol.headers.forEach { (k, v) -> header(k, v) }
+        }.build()
+        ws = client.newWebSocket(req, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                webSocket.send(protocol.setup(cfg))
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) = handle(text)
+
+            // Gemini は文面をバイナリのフレームで送ってくることがある
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) = handle(bytes.utf8())
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
+                finish(if (closing) LiveEvent.Closed else protocol.closedBy(code, reason))
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                finish(if (closing) LiveEvent.Closed else protocol.closedBy(code, reason))
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (closing) { finish(LiveEvent.Closed); return }
+                val body = runCatching { response?.body?.string() }.getOrNull()?.take(500)
+                val msg = listOfNotNull(response?.message?.takeIf { it.isNotBlank() }, body?.takeIf { it.isNotBlank() }, t.message)
+                    .joinToString(" ").ifBlank { t.javaClass.simpleName }
+                finish(protocol.failure(response?.code, msg))
+            }
+        })
+    }
+
+    private fun handle(text: String) {
+        for (e in protocol.parse(text)) {
+            when (e) {
+                LiveEvent.Ready -> {
+                    val first = synchronized(lock) {
+                        if (ready || ended) false else {
+                            ready = true
+                            while (pending.isNotEmpty()) ws.send(pending.removeFirst())
+                            pendingAudioBytes = 0
+                            true
+                        }
+                    }
+                    if (first) onEvent(e)
+                }
+                is LiveEvent.Failed -> { ws.cancel(); finish(e) }
+                LiveEvent.Closed -> { ws.close(1000, null); finish(e) }
+                else -> onEvent(e)
+            }
+        }
+    }
+
+    private fun finish(e: LiveEvent) {
+        synchronized(lock) {
+            if (ended) return
+            ended = true
+            pending.clear()
+        }
+        onEvent(e)
+    }
+
+    private fun send(msg: String, audioBytes: Int = 0) {
+        synchronized(lock) {
+            if (ended || closing) return
+            if (ready) { ws.send(msg); return }
+            pending.addLast(msg)
+            pendingAudioBytes += audioBytes
+            // 繋がるまでにためるのは約20秒まで（古いものから捨てる）
+            val limit = protocol.inputRate * 2L * 20
+            while (pendingAudioBytes > limit && pending.size > 1) {
+                val dropped = pending.removeFirst()
+                pendingAudioBytes -= dropped.length * 3L / 4
+            }
+        }
+    }
+
+    override fun sendAudio(pcm: ByteArray) = send(protocol.audio(pcm), pcm.size)
+
+    override fun endOfSpeech() { protocol.endOfSpeech()?.let { send(it) } }
+
+    override fun close() {
+        val msg = protocol.closing()
+        synchronized(lock) {
+            if (ended || closing) return
+            closing = true
+            if (msg == null || !ready) {
+                ws.close(1000, "done")
+                return
+            }
+            ws.send(msg)
+        }
+        // 向こうが閉じ終わりを返さないときは待ちきれずに切る
+        Timer(true).schedule(closeWaitMs) { ws.cancel() }
+    }
+
+    override fun cancel() {
+        synchronized(lock) { closing = true }
+        ws.cancel()
+        finish(LiveEvent.Closed)
+    }
+
+    companion object {
+        /** 翻訳用の OkHttp。WebSocket は読み取りの時間切れを使わない（音が届かない時間がある）。 */
+        fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
+            .build()
+
+        fun factory(client: OkHttpClient, protocol: LiveProtocol, cfg: LiveConfig) =
+            LinkFactory { onEvent -> WebSocketLink(client, protocol, cfg, onEvent) }
+
+        private val shared by lazy { defaultClient() }
+
+        /** アプリから使う入口（OkHttp の型をアプリに見せない）。接続はアプリ全体で1つの OkHttp を使い回す。 */
+        fun connector(protocol: LiveProtocol, cfg: LiveConfig): LinkFactory = factory(shared, protocol, cfg)
+    }
+}

@@ -6,6 +6,9 @@ import io.github.goodlight999.eyewear.core.AgentRouter
 import io.github.goodlight999.eyewear.core.AgentTarget
 import io.github.goodlight999.eyewear.core.EyewearProfile
 import io.github.goodlight999.eyewear.core.PlamoPrompt
+import io.github.goodlight999.eyewear.core.online.OnlineProvider
+import io.github.goodlight999.eyewear.online.SecretStore
+import java.time.LocalDate
 
 /** 声を拾うマイク。GLASSES はメガネのマイク（Bluetooth の通話用経路を一時的に開く）。 */
 enum class MicSource(val label: String) { PHONE("スマホのマイク"), GLASSES("メガネのマイク") }
@@ -49,8 +52,16 @@ enum class VoiceMode(val label: String) {
     ENGINE_DEFAULT("端末の標準の声"),
 }
 
+/** 翻訳をどこでするか。 */
+enum class TranslateEngine(val label: String) {
+    DEVICE("端末で（オフライン）"),
+    ONLINE_FREE("オンライン・無料枠（Gemini）"),
+    ONLINE_PAID("オンライン・有料枠"),
+}
+
 class Settings(context: Context) {
     private val p: SharedPreferences = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    private val secrets = SecretStore(context)
 
     var sourceLang: String
         get() = p.getString("sourceLang", "en")!!
@@ -115,8 +126,6 @@ class Settings(context: Context) {
     var voiceMode: VoiceMode
         get() = runCatching { VoiceMode.valueOf(p.getString("voiceMode", VoiceMode.MATCH_SPEAKER.name)!!) }.getOrDefault(VoiceMode.MATCH_SPEAKER)
         set(v) = p.edit().putString("voiceMode", v.name).apply()
-
-    /** 読み上げ中は翻訳用の録音を止めるか（自分の読み上げ音を拾う場合に） */
 
     /** 訳の一貫性のためにプロンプトへ含める直前の訳の数 */
     var historyTurns: Int
@@ -233,10 +242,72 @@ class Settings(context: Context) {
         get() = p.getInt("glassesReplyMs", 800)
         set(v) = p.edit().putInt("glassesReplyMs", v).apply()
 
+    // ---------- オンライン翻訳 ----------
+
+    var translateEngine: TranslateEngine
+        get() = runCatching { TranslateEngine.valueOf(p.getString("translateEngine", TranslateEngine.DEVICE.name)!!) }.getOrDefault(TranslateEngine.DEVICE)
+        set(v) = p.edit().putString("translateEngine", v.name).apply()
+
+    /** 有料枠で使う API。 */
+    var paidProvider: OnlineProvider
+        get() = runCatching { OnlineProvider.valueOf(p.getString("paidProvider", OnlineProvider.GEMINI.name)!!) }.getOrDefault(OnlineProvider.GEMINI)
+        set(v) = p.edit().putString("paidProvider", v.name).apply()
+
+    /** オンラインで繋がらない・鍵が違う・上限に達したとき、端末の翻訳に切り替えるか。 */
+    var onlineFallback: Boolean
+        get() = p.getBoolean("onlineFallback", true)
+        set(v) = p.edit().putBoolean("onlineFallback", v).apply()
+
+    /** OpenAI で原文の文字も受け取るか（書き起こしに別の料金がかかる）。 */
+    var openAiSourceTranscript: Boolean
+        get() = p.getBoolean("openAiSourceTranscript", false)
+        set(v) = p.edit().putBoolean("openAiSourceTranscript", v).apply()
+
+    /** API キーは暗号化して別の場所に置く（[SecretStore]）。画面には保存済みかどうかだけ出す。 */
+    fun apiKey(name: String): String? = secrets.get(name)
+    fun hasApiKey(name: String): Boolean = secrets.has(name)
+    fun setApiKey(name: String, value: String?) = secrets.put(name, value)
+
+    /** 今日オンラインに送った音・受け取った音の秒数と、料金の目安（米ドル、有料枠のぶんだけ）。 */
+    data class OnlineDay(val day: String, val inputSec: Double, val outputSec: Double, val costUsd: Double)
+
+    fun onlineToday(): OnlineDay {
+        val today = LocalDate.now().toString()
+        if (p.getString("onlineDay", null) != today) return OnlineDay(today, 0.0, 0.0, 0.0)
+        return OnlineDay(
+            today,
+            p.getFloat("onlineInputSec", 0f).toDouble(),
+            p.getFloat("onlineOutputSec", 0f).toDouble(),
+            p.getFloat("onlineCostUsd", 0f).toDouble(),
+        )
+    }
+
+    @Synchronized fun addOnlineUsage(inputSec: Double, outputSec: Double, costUsd: Double) {
+        val d = onlineToday()
+        p.edit()
+            .putString("onlineDay", d.day)
+            .putFloat("onlineInputSec", (d.inputSec + inputSec).toFloat())
+            .putFloat("onlineOutputSec", (d.outputSec + outputSec).toFloat())
+            .putFloat("onlineCostUsd", (d.costUsd + costUsd).toFloat())
+            .apply()
+    }
+
+    /** 端末の翻訳で、話し終わりとみなす無音の長さ（ミリ秒）。短いほど早く訳し始めるが、文の途中で切れやすい。 */
+    var segmentSilenceMs: Int
+        get() = p.getInt("segmentSilenceMs", 500)
+        set(v) = p.edit().putInt("segmentSilenceMs", v).apply()
+
     fun glossaryEntries(): List<PlamoPrompt.GlossaryEntry> =
         glossary.lines().mapNotNull { line ->
             val parts = line.split("=>")
             if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank())
                 PlamoPrompt.GlossaryEntry(parts[0].trim(), parts[1].trim()) else null
         }
+}
+
+/** API キーの保存名。 */
+object ApiKeys {
+    const val GEMINI_FREE = "geminiFreeKey"
+    const val GEMINI_PAID = "geminiPaidKey"
+    const val OPENAI = "openAiKey"
 }

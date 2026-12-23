@@ -194,6 +194,7 @@ private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
 
         item { Section("翻訳") }
         item {
+            OnlineTranslateSettings(settings)
             LanguagePicker("相手の言葉", settings.sourceLang) { settings.sourceLang = it }
             LanguagePicker("訳す先", settings.targetLang) { settings.targetLang = it }
             Toggle("訳す先の言語で話された声は訳さない（読み上げもしない）", settings.skipOwnLanguage) { settings.skipOwnLanguage = it }
@@ -245,6 +246,15 @@ private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
                 }
             }) { Text("読み上げを試す") }
             NumberField("前の訳をいくつ参考にするか", settings.historyTurns) { settings.historyTurns = it.coerceIn(0, 8) }
+            Choice(
+                "話し終わりとみなす無音（端末の翻訳）",
+                listOf(300, 400, 500, 700, 1000).map { ms -> "%.1f秒".format(ms / 1000f) + (if (ms == 500) "（標準）" else "") to ms },
+                settings.segmentSilenceMs,
+            ) { settings.segmentSilenceMs = it }
+            Text(
+                "短くすると早く訳し始めますが、文の途中の息つぎで切れやすくなります。次に翻訳を始めたときから効きます。",
+                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             TextArea("場面の説明（任意）", settings.context) { settings.context = it }
             TextArea("用語集（1行に「原語 => 訳語」）", settings.glossary) { settings.glossary = it }
         }

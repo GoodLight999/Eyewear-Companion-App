@@ -19,7 +19,17 @@ import io.github.goodlight999.eyewear.MicSource
 import io.github.goodlight999.eyewear.Mode
 import io.github.goodlight999.eyewear.R
 import io.github.goodlight999.eyewear.Settings
+import io.github.goodlight999.eyewear.TranslateEngine
 import io.github.goodlight999.eyewear.VoiceMode
+import io.github.goodlight999.eyewear.core.online.FailKind
+import io.github.goodlight999.eyewear.core.online.LiveEvent
+import io.github.goodlight999.eyewear.core.online.OnlineTier
+import io.github.goodlight999.eyewear.core.online.OnlineTranslator
+import io.github.goodlight999.eyewear.core.online.OnlineUsage
+import io.github.goodlight999.eyewear.core.online.TranscriptJoiner
+import io.github.goodlight999.eyewear.core.online.WebSocketLink
+import io.github.goodlight999.eyewear.online.OnlinePlan
+import io.github.goodlight999.eyewear.online.OnlinePlayer
 import io.github.goodlight999.eyewear.agent.AgentDispatcher
 import io.github.goodlight999.eyewear.asr.CohereAsr
 import io.github.goodlight999.eyewear.asr.SpeechSegmenter
@@ -68,7 +78,8 @@ import java.io.File
  *
  * 省電力の考え方:
  * - 無音のあいだは音量ゲートで VAD も書き起こしも動かさない
- * - 読み上げは音楽と同じ経路（A2DP）。メガネのマイク（通話用経路）はエージェントに話す数秒だけ開く
+ * - 翻訳中は聞き取りと読み上げを同じ通話の経路（HFP）で回す。エージェントはメガネのマイクを話す数秒だけ開く
+ * - オンライン翻訳では、端末の大きいモデルを読み込まず、話し声のあいだだけ音を送る
  * - 大きいモデル（エージェント用の書き起こし）は使わなくなったら外す
  * - CPU だけで動かす（GPU/NPU は起こさない）
  */
@@ -197,6 +208,12 @@ class CompanionService : LifecycleService() {
             try {
                 sessionLock.withLock {
                     currentCoroutineContext().ensureActive()
+                    if (settings.translateEngine != TranslateEngine.DEVICE) {
+                        // オンラインで翻訳する。使えなかったときだけ、設定に従って端末の翻訳に切り替える
+                        if (!runOnline()) return@withLock
+                        if (!settings.onlineFallback) return@withLock
+                        AppState.add("オンライン翻訳", "端末の翻訳に切り替えます")
+                    }
                     if (ensureTranslateModels()) recordTranslation()
                 }
             } catch (e: CancellationException) {
@@ -220,27 +237,9 @@ class CompanionService : LifecycleService() {
         val cap = AudioCapture(this@CompanionService, headset)
         micLock.withLock {
             ensureActive()
-            val segmenter = SpeechSegmenter(vadPath, minSilenceSec = 0.5f, maxSpeechSec = CohereAsr.MAX_SECONDS)
+            val segmenter = SpeechSegmenter(vadPath, minSilenceSec = settings.segmentSilenceMs / 1000f, maxSpeechSec = CohereAsr.MAX_SECONDS)
             try {
-                // 同時通訳なので、聞き取りと読み上げを同じ通話の経路で回す（読み上げ中も相手の声を聞ける）。
-                // メガネの通話経路が開けないときだけ、スマホのマイクと音楽の経路に戻る。
-                val mic = MicSource.GLASSES
-                if (!cap.start(mic, settings.glassesMicMethod, settings.glassesAddress, communication = true)) {
-                    AppState.add("失敗", "マイクを開けませんでした")
-                    return@coroutineScope
-                }
-                // 通話として開けたときだけ、読み上げも同じ通話の経路に流す（エコーキャンセルが効く）
-                speaker.callRoute = cap.inCommunication
-                if (!cap.inCommunication) {
-                    AppState.add("マイク", "メガネの通話経路を開けなかったので、読み上げは音楽の経路で流します（読み上げを拾うことがあります）")
-                }
-                if (mic == MicSource.GLASSES) {
-                    AppState.add("マイク", if (cap.usingGlassesMic) "メガネ（${cap.methodUsed}）" else "メガネのマイクを開けず、スマホのマイクで聞いています")
-                }
-                AppState.add(
-                    "マイク",
-                    "${cap.methodUsed}、エコーキャンセラー${if (cap.echoCancel) "あり" else "なし"}",
-                )
+                if (!openTranslateMic(cap)) return@coroutineScope
                 AppState.setStatus("翻訳中: ${Languages.byPlamo(settings.sourceLang).label} → ${Languages.byPlamo(settings.targetLang).label}")
                 val worker = launch(Dispatchers.Default) { translateSegments(segments) }
                 var reportedLostMs = 0L
@@ -276,14 +275,42 @@ class CompanionService : LifecycleService() {
         }
     }
 
-    private suspend fun translateSegments(segments: Channel<Segment>) {
+    /**
+     * 翻訳用にマイクを開く。同時通訳なので、聞き取りと読み上げを同じ通話の経路で回す（読み上げ中も相手の声を聞ける）。
+     * メガネの通話経路が開けないときだけ、スマホのマイクと音楽の経路に戻る。開けなければ false。
+     */
+    private suspend fun openTranslateMic(cap: AudioCapture): Boolean {
+        val mic = MicSource.GLASSES
+        if (!cap.start(mic, settings.glassesMicMethod, settings.glassesAddress, communication = true)) {
+            AppState.add("失敗", "マイクを開けませんでした")
+            return false
+        }
+        // 通話として開けたときだけ、読み上げも同じ通話の経路に流す（エコーキャンセルが効く）
+        speaker.callRoute = cap.inCommunication
+        if (!cap.inCommunication) {
+            AppState.add("マイク", "メガネの通話経路を開けなかったので、読み上げは音楽の経路で流します（読み上げを拾うことがあります）")
+        }
+        AppState.add("マイク", if (cap.usingGlassesMic) "メガネ（${cap.methodUsed}）" else "メガネのマイクを開けず、スマホのマイクで聞いています")
+        AppState.add("マイク", "${cap.methodUsed}、エコーキャンセラー${if (cap.echoCancel) "あり" else "なし"}")
+        return true
+    }
+
+    /** 書き起こし終えた1件（翻訳の待ち行列に入る）。 */
+    private class Heard(val item: Segment, val text: String, val gender: VoiceGender?, val t0: Long, val t1: Long)
+
+    /**
+     * 書き起こしと翻訳を別々の流れで動かす。前の文を訳しているあいだに次の文を書き起こせるので、
+     * 続けて話されたときの待ちが短くなる（書き起こしは2スレッド、翻訳は4スレッドで CPU を分け合う）。
+     */
+    private suspend fun translateSegments(segments: Channel<Segment>) = coroutineScope {
         val base = "翻訳中: ${Languages.byPlamo(settings.sourceLang).label} → ${Languages.byPlamo(settings.targetLang).label}"
+        val heard = Channel<Heard>(capacity = 8)
+        val translating = launch { for (h in heard) translateOne(h, base) }
         try {
             for (item in segments) {
                 currentCoroutineContext().ensureActive()
                 val seg = item.samples
                 val asr = translateAsr ?: continue
-                val tr = translator ?: continue
                 val t0 = android.os.SystemClock.elapsedRealtime()
                 val src = runCatching { asr.transcribe(seg) }.getOrDefault("")
                 val t1 = android.os.SystemClock.elapsedRealtime()
@@ -302,36 +329,175 @@ class CompanionService : LifecycleService() {
                 // 読み上げる声は、元の声の高さで決める（訳さない自分の声は数えない）
                 val gender = if (settings.speakTranslation) voiceFor(seg) else null
                 AppState.add("原文", src)
-                val out = runCatching {
-                    tr.translate(
-                        text = src,
-                        sourceLang = settings.sourceLang,
-                        targetLang = settings.targetLang,
-                        form = settings.form,
-                        historyTurns = settings.historyTurns,
-                        glossary = settings.glossaryEntries(),
-                        context = settings.context.ifBlank { null },
-                    )
-                }.getOrDefault("")
-                currentCoroutineContext().ensureActive()
-                if (out.isBlank()) continue
-                val t2 = android.os.SystemClock.elapsedRealtime()
-                // 端末でどこに時間がかかっているかを見られるように、直近の1件の内訳を状態に出す。
-                // 「話し終わりから」は、話し終わりの無音を待つ時間（翻訳では0.5秒）も含める
-                val fromEnd = (t2 - item.endedAt) / 1000f + 0.5f
-                AppState.setStatus(
-                    "$base（直近: 話し終わりから約${"%.1f".format(fromEnd)}秒。" +
-                        "書き起こし${"%.1f".format((t1 - t0) / 1000f)}秒・翻訳${"%.1f".format((t2 - t1) / 1000f)}秒・" +
-                        "待ち${"%.1f".format((t0 - item.endedAt) / 1000f)}秒、声${"%.1f".format(seg.size / 16000f)}秒分）",
-                )
-                AppState.add("訳", out)
-                if (settings.speakTranslation && AppState.mode.value == Mode.TRANSLATING) {
-                    speaker.speak(out, settings.targetLang, gender = gender, rate = settings.speechRate / 100f)
-                }
+                heard.send(Heard(item, src, gender, t0, t1))
             }
         } finally {
+            heard.close()
+            // 書き起こし済みの分を訳し終えてから終わる（止められたときは一緒に止まる）
+            runCatching { translating.join() }
             translator?.clearHistory()
         }
+    }
+
+    private suspend fun translateOne(h: Heard, base: String) {
+        val tr = translator ?: return
+        val t1b = android.os.SystemClock.elapsedRealtime()
+        val out = runCatching {
+            tr.translate(
+                text = h.text,
+                sourceLang = settings.sourceLang,
+                targetLang = settings.targetLang,
+                form = settings.form,
+                historyTurns = settings.historyTurns,
+                glossary = settings.glossaryEntries(),
+                context = settings.context.ifBlank { null },
+            )
+        }.getOrDefault("")
+        currentCoroutineContext().ensureActive()
+        if (out.isBlank()) return
+        val t2 = android.os.SystemClock.elapsedRealtime()
+        // 端末でどこに時間がかかっているかを見られるように、直近の1件の内訳を状態に出す。
+        // 「話し終わりから」は、話し終わりの無音を待つ時間（設定の「話し終わりとみなす無音」）も含める
+        val fromEnd = (t2 - h.item.endedAt) / 1000f + settings.segmentSilenceMs / 1000f
+        val wait = (h.t0 - h.item.endedAt) + (t1b - h.t1)
+        AppState.setStatus(
+            "$base（直近: 話し終わりから約${"%.1f".format(fromEnd)}秒。" +
+                "書き起こし${"%.1f".format((h.t1 - h.t0) / 1000f)}秒・翻訳${"%.1f".format((t2 - t1b) / 1000f)}秒・" +
+                "待ち${"%.1f".format(wait / 1000f)}秒、声${"%.1f".format(h.item.samples.size / 16000f)}秒分）",
+        )
+        AppState.add("訳", out)
+        if (settings.speakTranslation && AppState.mode.value == Mode.TRANSLATING) {
+            speaker.speak(out, settings.targetLang, gender = h.gender, rate = settings.speechRate / 100f)
+        }
+    }
+
+    // ---------- オンライン翻訳 ----------
+
+    /**
+     * オンラインで翻訳する。止められたときは false、使えなかった（キーがない・鍵が違う・上限・繋がらない）ときは true を返す。
+     * 端末のモデル（書き起こしと翻訳、合わせて約1.5GB）は読み込まない。話し声の検出（VAD）だけ端末で動かす。
+     */
+    private suspend fun runOnline(): Boolean {
+        val plan = OnlinePlan.from(settings).getOrElse {
+            AppState.add("オンライン翻訳", it.message ?: "使えません")
+            return true
+        }
+        val vad = ModelCatalog.VAD
+        if (models.statuses(listOf(vad))[vad.id] !is ModelStatus.Ready) {
+            AppState.add("失敗", "${vad.label} は${statusText(models.statuses(listOf(vad))[vad.id])}。話し声の検出に使うので、モデル欄から取得してください")
+            return false
+        }
+        return recordOnline(plan)
+    }
+
+    private suspend fun recordOnline(plan: OnlinePlan): Boolean = coroutineScope {
+        val vadPath = models.file(ModelCatalog.VAD, "silero_vad.onnx").absolutePath
+        val cap = AudioCapture(this@CompanionService, headset)
+        val failed = java.util.concurrent.atomic.AtomicReference<LiveEvent.Failed?>(null)
+        micLock.withLock {
+            val segmenter = SpeechSegmenter(vadPath, minSilenceSec = 0.5f, maxSpeechSec = CohereAsr.MAX_SECONDS)
+            var player: OnlinePlayer? = null
+            val src = TranscriptJoiner()
+            val out = TranscriptJoiner()
+            val lastText = java.util.concurrent.atomic.AtomicLong(0L)
+            val greeted = java.util.concurrent.atomic.AtomicBoolean(false)
+            try {
+                if (!openTranslateMic(cap)) return@withLock
+                val p = OnlinePlayer(cap.inCommunication, speed = settings.speechRate / 100f, levelDb = { Loudness.speechDb(settings) })
+                player = p
+                val target = Languages.byPlamo(settings.targetLang).label
+                val base = "オンライン翻訳中（${plan.label}）: 相手の言葉は自動で判別 → $target"
+                AppState.setStatus(base)
+                AppState.add("オンライン翻訳", "${plan.label}で訳します。話し声があるあいだだけ音を送ります")
+                fun addLines(kind: String, lines: List<String>) {
+                    lines.forEach { AppState.add(kind, it) }
+                }
+                val t = OnlineTranslator(
+                    plan.protocol,
+                    WebSocketLink.connector(plan.protocol, plan.cfg),
+                    { e ->
+                        when (e) {
+                            LiveEvent.Ready -> if (greeted.compareAndSet(false, true)) {
+                                AppState.add("オンライン翻訳", "繋がりました")
+                            }
+                            is LiveEvent.SourceText -> {
+                                lastText.set(android.os.SystemClock.elapsedRealtime())
+                                addLines("原文", synchronized(src) { src.add(e.text) })
+                            }
+                            is LiveEvent.TranslatedText -> {
+                                lastText.set(android.os.SystemClock.elapsedRealtime())
+                                addLines("訳", synchronized(out) { out.add(e.text) })
+                            }
+                            LiveEvent.TurnComplete -> {
+                                synchronized(src) { src.flush() }?.let { AppState.add("原文", it) }
+                                synchronized(out) { out.flush() }?.let { AppState.add("訳", it) }
+                            }
+                            is LiveEvent.Audio -> if (settings.speakTranslation && AppState.mode.value == Mode.TRANSLATING) p.write(e.pcm)
+                            is LiveEvent.Notice -> AppState.add("オンライン翻訳", e.message)
+                            is LiveEvent.Failed -> failed.set(e)
+                            else -> {}
+                        }
+                        Unit
+                    },
+                    plan.params,
+                    OnlineUsage(),
+                )
+                var lastSaved = 0.0 to 0.0
+                var lastCheck = android.os.SystemClock.elapsedRealtime()
+                fun saveUsage() {
+                    val u = t.usage
+                    val dIn = u.inputSeconds - lastSaved.first
+                    val dOut = u.outputSeconds - lastSaved.second
+                    lastSaved = u.inputSeconds to u.outputSeconds
+                    val cost = if (plan.tier == OnlineTier.PAID) OnlineUsage.costUsd(plan.provider, dIn, dOut, plan.cfg.sourceTranscript) else 0.0
+                    settings.addOnlineUsage(dIn, dOut, cost)
+                }
+                try {
+                    while (isActive && failed.get() == null) {
+                        val frame = cap.read() ?: break
+                        val speech = run {
+                            segmenter.accept(frame)
+                            segmenter.inSpeech
+                        }
+                        Loudness.hear(frame, ignore = speech || p.speaking)
+                        t.feed(frame, speech)
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        // 文の終わりの記号が来ないまま止まった文字も、少し待って出す
+                        val lt = lastText.get()
+                        if (lt != 0L && now - lt > 1500 && lastText.compareAndSet(lt, 0L)) {
+                            synchronized(src) { src.flush() }?.let { AppState.add("原文", it) }
+                            synchronized(out) { out.flush() }?.let { AppState.add("訳", it) }
+                        }
+                        if (now - lastCheck >= 10_000) {
+                            lastCheck = now
+                            saveUsage()
+                            val d = settings.onlineToday()
+                            val cost = if (plan.tier == OnlineTier.PAID) "・推定 $${"%.2f".format(d.costUsd)}" else ""
+                            AppState.setStatus("$base（今日 送った音${"%.0f".format(d.inputSec / 60)}分$cost${if (t.connected) "" else "・待機中"}）")
+                        }
+                    }
+                } finally {
+                    t.stop()
+                    saveUsage()
+                }
+            } finally {
+                player?.release()
+                speaker.callRoute = false
+                cap.stop()
+                segmenter.release()
+            }
+        }
+        val f = failed.get() ?: return@coroutineScope false
+        AppState.add(
+            "オンライン翻訳",
+            when (f.kind) {
+                FailKind.AUTH -> "APIキーが受け付けられませんでした。キーを確かめてください（${f.message}）"
+                FailKind.QUOTA -> if (plan.tier == OnlineTier.FREE) "無料枠の上限に達しました（${f.message}）" else "上限か残高の不足で止まりました（${f.message}）"
+                FailKind.PROTOCOL -> "設定が受け付けられませんでした（${f.message}）"
+                FailKind.NETWORK, FailKind.SERVER -> "繋がりませんでした（${f.message}）"
+            },
+        )
+        true
     }
 
     private fun pauseTranslation() {

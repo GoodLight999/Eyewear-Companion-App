@@ -8,6 +8,8 @@
 | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 2.0.4 | 書き起こしと話し声の検出。ビルド時に AAR を取得して組み込む | Apache License 2.0 |
 | AndroidX・Jetpack Compose・Material 3 | 画面と常駐 | Apache License 2.0 |
 | kotlinx.coroutines | 非同期処理 | Apache License 2.0 |
+| [OkHttp](https://github.com/square/okhttp) 4.12.0・Okio | オンライン翻訳の WebSocket | Apache License 2.0 |
+| [Gson](https://github.com/google/gson) 2.11.0 | オンライン翻訳の JSON | Apache License 2.0 |
 
 ビルドに使う Gradle Wrapper（`gradle/wrapper/gradle-wrapper.jar`）は Apache License 2.0 です。
 

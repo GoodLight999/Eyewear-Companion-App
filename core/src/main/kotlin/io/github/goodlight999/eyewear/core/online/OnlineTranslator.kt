@@ -1,0 +1,226 @@
+package io.github.goodlight999.eyewear.core.online
+
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
+
+/**
+ * 話し声があるあいだだけ音を送るための決まり。
+ * 送らない時間は電波も使わず、有料枠なら料金もかからない。無料枠でも、送るのは話し声の前後だけになる。
+ */
+data class GateParams(
+    /** 話し始めに気づく前の音も送る長さ（話し始めを切らない）。 */
+    val preRollMs: Int = 1500,
+    /** 話し終わってからも送り続ける長さ（文の終わりまで訳させる）。 */
+    val tailMs: Int = 2000,
+    /** 話し声がこの長さ続かなければ接続を閉じる（Gemini は何も送らないと120秒で切る）。 */
+    val idleCloseMs: Long = 60_000,
+    /** 続けて繋がらなかったらあきらめる回数。 */
+    val maxFailures: Int = 3,
+    /** 無料枠の、1分あたりの入力トークンの上限（null なら見ない）。 */
+    val freeTpmLimit: Int? = null,
+    /** 上限のこの割合で知らせる。 */
+    val warnRatio: Double = 0.8,
+    /** 上限のこの割合で送るのを止める（下がったら再開する）。 */
+    val pauseRatio: Double = 0.95,
+)
+
+/**
+ * マイクの音（16kHz）を受け取り、話し声の前後だけをオンラインの翻訳に流す。
+ * 接続が切れたら次の話し始めで繋ぎ直し、終わりの予告（goAway）が来たら新しい接続に移る。
+ * あきらめたとき（鍵が違う・上限・何度も繋がらない）は [LiveEvent.Failed] を1回だけ出す。
+ */
+class OnlineTranslator(
+    private val protocol: LiveProtocol,
+    private val factory: LinkFactory,
+    private val listener: (LiveEvent) -> Unit,
+    private val params: GateParams = GateParams(),
+    val usage: OnlineUsage = OnlineUsage(),
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
+    private val scheduler: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "online-translate").apply { isDaemon = true }
+    },
+) {
+    private enum class State { IDLE, STREAMING, HOLDING }
+
+    private class Frame(val pcm: ByteArray, var sent: Boolean)
+
+    private val lock = Any()
+    private var state = State.IDLE
+    private var link: LiveLink? = null
+    private var lastSpeechAt = 0L
+    private var failures = 0
+    private var stopped = false
+    private var shuttingDown = false
+    private var warned = false
+    private var pausedForQuota = false
+    private val ring = ArrayDeque<Frame>()
+    private var ringMs = 0.0
+    private val upsampler = if (protocol.inputRate == 24_000) Upsampler16to24() else null
+    private val chunker = Chunker(protocol.inputRate * 2 * protocol.chunkMs / 1000)
+
+    /** いま繋がっているか（画面の表示用）。 */
+    val connected: Boolean get() = synchronized(lock) { link != null }
+
+    /** いま音を送っているか。 */
+    val streaming: Boolean get() = synchronized(lock) { state == State.STREAMING }
+
+    /** 1フレーム（16kHz）と、それが話し声の途中か。 */
+    fun feed(frame16k: FloatArray, speech: Boolean) {
+        val samples = upsampler?.process(frame16k) ?: frame16k
+        val pcm = floatToPcm16(samples)
+        val frameMs = samples.size * 1000.0 / protocol.inputRate
+        synchronized(lock) {
+            if (stopped) return
+            val now = clock()
+            val f = Frame(pcm, sent = false)
+            ring.addLast(f); ringMs += frameMs
+            // 直近 preRollMs ぶんだけ残す
+            while (ring.size > 1) {
+                val firstMs = ring.first().pcm.size * 1000.0 / 2 / protocol.inputRate
+                if (ringMs - firstMs < params.preRollMs) break
+                ringMs -= firstMs
+                ring.removeFirst()
+            }
+            if (speech) {
+                lastSpeechAt = now
+                if (link == null) {
+                    link = openLink()
+                    chunker.reset()
+                }
+                if (state != State.STREAMING) {
+                    state = State.STREAMING
+                }
+                sendUnsent()
+            } else when (state) {
+                State.STREAMING -> {
+                    sendUnsent()
+                    if (now - lastSpeechAt >= params.tailMs) {
+                        chunker.drain()?.let { sendChunk(it) }
+                        link?.endOfSpeech()
+                        state = State.HOLDING
+                    }
+                }
+                State.HOLDING -> if (now - lastSpeechAt >= params.idleCloseMs) {
+                    link?.close(); link = null
+                    state = State.IDLE
+                }
+                State.IDLE -> {}
+            }
+        }
+    }
+
+    private fun sendUnsent() {
+        for (f in ring) {
+            if (f.sent) continue
+            f.sent = true
+            for (c in chunker.add(f.pcm)) sendChunk(c)
+        }
+    }
+
+    private fun sendChunk(c: ByteArray) {
+        val l = link ?: return
+        val limit = params.freeTpmLimit
+        if (limit != null) {
+            val tpm = usage.geminiInputTpm()
+            if (!warned && tpm >= limit * params.warnRatio) {
+                warned = true
+                notify(LiveEvent.Notice("無料枠の上限（1分あたり${limit}トークン）に近づいています（いま約${tpm}）"))
+            }
+            if (tpm >= limit * params.pauseRatio) {
+                if (!pausedForQuota) {
+                    pausedForQuota = true
+                    notify(LiveEvent.Notice("無料枠の上限を超えないよう、しばらく音を送るのを止めます"))
+                }
+                return
+            }
+            if (pausedForQuota) {
+                pausedForQuota = false
+                notify(LiveEvent.Notice("無料枠に余裕が戻ったので、音を送るのを再開しました"))
+            }
+        }
+        l.sendAudio(c)
+        usage.addInput(c.size, protocol.inputRate)
+    }
+
+    private fun notify(e: LiveEvent) {
+        runCatching { scheduler.execute { listener(e) } }
+    }
+
+    private fun openLink(): LiveLink {
+        var self: LiveLink? = null
+        val l = factory.open { e -> onLinkEvent({ self }, e) }
+        self = l
+        return l
+    }
+
+    private fun onLinkEvent(who: () -> LiveLink?, e: LiveEvent) {
+        val from = who()
+        when (e) {
+            LiveEvent.Ready -> synchronized(lock) { if (from === link) failures = 0 }
+            is LiveEvent.Audio -> usage.addOutput(e.pcm.size, e.sampleRate)
+            is LiveEvent.GoAway -> {
+                synchronized(lock) {
+                    if (stopped || from !== link || from == null) return@synchronized
+                    // 新しい接続に移る。古いほうは、送った分の訳が届くのを少し待ってから閉じる
+                    link = if (state == State.STREAMING) openLink() else null
+                    if (link == null) state = State.IDLE
+                    runCatching { scheduler.schedule({ from.close() }, OLD_LINK_GRACE_MS, TimeUnit.MILLISECONDS) }
+                        .onFailure { from.close() }
+                }
+                listener(LiveEvent.Notice("接続の切り替え（向こうの都合）"))
+                return
+            }
+            LiveEvent.IdleClosed, LiveEvent.Closed -> {
+                synchronized(lock) {
+                    if (from === link) { link = null; state = State.IDLE; chunker.reset() }
+                }
+                if (e == LiveEvent.Closed) return
+            }
+            is LiveEvent.Failed -> {
+                val giveUp = synchronized(lock) {
+                    if (stopped) return
+                    if (from !== link) return // 古い接続の失敗は気にしない
+                    link = null
+                    state = State.IDLE
+                    replayRing()
+                    failures++
+                    e.kind.fatal || failures >= params.maxFailures
+                }
+                if (giveUp) {
+                    synchronized(lock) { stopped = true }
+                    listener(if (e.kind.fatal) e else LiveEvent.Failed(e.kind, "${params.maxFailures}回続けて繋がりませんでした（${e.message}）"))
+                } else {
+                    listener(LiveEvent.Notice("切れたので、次に話し始めたら繋ぎ直します（${e.message}）"))
+                }
+                return
+            }
+            else -> {}
+        }
+        listener(e)
+    }
+
+    /** 届いたか分からない直近の音を、次の接続でもう一度送れるようにする。 */
+    private fun replayRing() {
+        for (f in ring) f.sent = false
+        chunker.reset()
+    }
+
+    /** 止める。送った分の訳を受け取ってから閉じる。 */
+    fun stop() {
+        val (l, first) = synchronized(lock) {
+            val first = !shuttingDown
+            shuttingDown = true
+            stopped = true
+            state = State.IDLE
+            (link.also { link = null }) to first
+        }
+        l?.close()
+        // 古い接続を閉じる予約が残っていれば、それを済ませてから止める
+        if (first) runCatching { scheduler.schedule({ scheduler.shutdown() }, OLD_LINK_GRACE_MS, TimeUnit.MILLISECONDS) }
+    }
+
+    companion object {
+        const val OLD_LINK_GRACE_MS = 5_000L
+    }
+}
