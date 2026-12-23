@@ -15,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -32,14 +33,14 @@ import java.time.LocalDate
 @Composable
 internal fun BackupSettings(settings: Settings) {
     val context = LocalContext.current
-    var includeKeys by remember { mutableStateOf(false) }
+    var includeKeys by rememberSaveable { mutableStateOf(false) }
     // 読み込んだあと描き直した画面では、読み込みの結果を出す
     var note by remember { mutableStateOf(settings.takeImportNote()?.let { it to false }) }
     val writer = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         note = runCatching {
             val text = settings.exportBackup(includeKeys)
-            context.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+            context.contentResolver.openOutputStream(uri, "w")!!.use { it.write(text.toByteArray(Charsets.UTF_8)) }
         }.fold(
             { (if (includeKeys) "書き出しました（API キーも入っています。人に渡さないでください）" else "書き出しました（API キーは入っていません）") to false },
             { "書き出せませんでした" to true },
@@ -58,7 +59,7 @@ internal fun BackupSettings(settings: Settings) {
                 else -> "、API キー${r.keysSaved}件（${r.keysFailed}件は保存できませんでした）"
             }
             val skipped = if (r.skipped > 0) "。読めない項目が${r.skipped}件あったので飛ばしました" else ""
-            settings.lastImportNote = "設定${r.settings}件$keys を読み込みました$skipped"
+            settings.lastImportNote = "設定${r.settings}件${keys}を読み込みました$skipped"
             // 画面の表示を読み込んだ設定で描き直す
             (context as? Activity)?.recreate()
         }.onFailure { e ->

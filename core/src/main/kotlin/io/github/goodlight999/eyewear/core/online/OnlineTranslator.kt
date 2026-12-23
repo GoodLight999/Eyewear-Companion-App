@@ -48,8 +48,17 @@ class OnlineTranslator(
 ) {
     private enum class State { IDLE, STREAMING, HOLDING }
 
-    /** [speech] はこの音が話し声の途中だったか、[replay] は届いたか分からないので送り直す音か。 */
-    private class Frame(val pcm: ByteArray, var sent: Boolean, val speech: Boolean, var replay: Boolean = false)
+    /**
+     * [sent] は済んだ（送った・送らないと決めた）か、[delivered] は実際に接続へ渡したか、
+     * [speech] はこの音が話し声の途中だったか、[replay] は届いたか分からないので送り直す音か。
+     */
+    private class Frame(
+        val pcm: ByteArray,
+        var sent: Boolean,
+        val speech: Boolean,
+        var replay: Boolean = false,
+        var delivered: Boolean = false,
+    )
 
     private val lock = Any()
     private var state = State.IDLE
@@ -112,16 +121,18 @@ class OnlineTranslator(
                 }
                 warm = false
                 sentSpeech = true
-                if (state != State.STREAMING) dropOldSilence()
+                if (state != State.STREAMING) dropOutsideSpeech()
                 state = State.STREAMING
                 sendUnsent()
             } else when (state) {
                 State.STREAMING -> {
-                    sendUnsent()
+                    // 話し終わりから tailMs を過ぎた音は送らない（溜めに残し、次に送り始めるときに捨てる）
                     if (now - lastSpeechAt >= params.tailMs) {
                         chunker.drain()?.let { sendChunk(it) }
                         link?.endOfSpeech()
                         state = State.HOLDING
+                    } else {
+                        sendUnsent()
                     }
                 }
                 State.HOLDING -> if (now - lastSpeechAt >= params.idleCloseMs) {
@@ -159,19 +170,25 @@ class OnlineTranslator(
     }
 
     /**
-     * 送り始めるとき、まだ送っていない音のうち、最初の話し声（か送り直す音）より [GateParams.preRollMs] 以上前のものは送らない。
-     * 溜めを長めに残しているあいだ（受け付けを待つ・繋ぎ直しを待つ）に溜まった無音を、まとめて送らないため。
+     * 送り始めるとき、まだ送っていない音のうち、話し声の [GateParams.preRollMs] 前から [GateParams.tailMs] 後まで
+     * （送り直す音はその前 preRollMs も）に入らないものは送らない。溜めを長めに残しているあいだ
+     * （受け付けを待つ・繋ぎ直しを待つ）に溜まった無音を、まとめて送らないため。送らないと決めた音は送り直さない。
      */
-    private fun dropOldSilence() {
-        val first = ring.indexOfFirst { !it.sent && (it.speech || it.replay) }
-        if (first < 0) return
-        var ms = 0.0
-        var keepFrom = first
-        while (keepFrom > 0 && ms < params.preRollMs) {
-            keepFrom--
-            ms += ring[keepFrom].pcm.size * 1000.0 / 2 / protocol.inputRate
+    private fun dropOutsideSpeech() {
+        val n = ring.size
+        if (n == 0) return
+        val ms = DoubleArray(n) { ring[it].pcm.size * 1000.0 / 2 / protocol.inputRate }
+        val keep = BooleanArray(n)
+        var toNext = Double.POSITIVE_INFINITY
+        for (i in n - 1 downTo 0) {
+            val f = ring[i]
+            if (f.speech || f.replay) { keep[i] = true; toNext = 0.0 } else { toNext += ms[i]; if (toNext <= params.preRollMs) keep[i] = true }
         }
-        for (i in 0 until keepFrom) if (!ring[i].sent && !ring[i].replay) ring[i].sent = true
+        var sinceSpeech = Double.POSITIVE_INFINITY
+        for (i in 0 until n) {
+            if (ring[i].speech) { sinceSpeech = 0.0 } else { sinceSpeech += ms[i]; if (sinceSpeech <= params.tailMs) keep[i] = true }
+        }
+        for (i in 0 until n) if (!ring[i].sent && !keep[i]) ring[i].sent = true
     }
 
     private fun sendUnsent() {
@@ -179,6 +196,7 @@ class OnlineTranslator(
             if (f.sent) continue
             f.sent = true
             f.replay = false
+            f.delivered = true
             for (c in chunker.add(f.pcm)) sendChunk(c)
         }
     }
@@ -242,6 +260,8 @@ class OnlineTranslator(
                 synchronized(lock) {
                     if (stopped || from !== link || from == null) return@synchronized
                     // 新しい接続に移る。古いほうは、送った分の訳が届くのを少し待ってから閉じる
+                    // しばらく安定していた接続が向こうの都合で終わるなら、それまでの失敗は数えない
+                    if (readyAt != 0L && clock() - readyAt >= params.stableMs) failures = 0
                     link = if (state == State.STREAMING) openLinkSafely() else null
                     // 新しい接続は、受け付けられるまで「まだ」として扱う
                     readyAt = 0L
@@ -296,7 +316,8 @@ class OnlineTranslator(
 
     /** 届いたか分からない直近の音を、次の接続でもう一度送れるようにする。 */
     private fun replayRing() {
-        for (f in ring) if (f.sent) { f.sent = false; f.replay = true }
+        // 実際に送った音だけを送り直す（送らないと決めた無音は、次の接続でも送らない）
+        for (f in ring) if (f.delivered) { f.sent = false; f.replay = true; f.delivered = false }
         chunker.reset()
     }
 
@@ -316,7 +337,11 @@ class OnlineTranslator(
 
     companion object {
         const val OLD_LINK_GRACE_MS = 5_000L
-        /** 繋ぎ直しを待つあいだに溜めておく最長の音（待つのは最長8秒）。 */
-        const val WAIT_RING_MS = 10_000
+        /**
+         * 繋ぎ直しを待つあいだや、受け付けられる前の接続に話し声を送ったあとに溜めておく最長の音。
+         * 繋ぎ直しは最長8秒待ち、受け付けられない接続の失敗が分かるまでは最長約20秒かかるので、それより長くする
+         * （24kHz で約1.4MB）。
+         */
+        const val WAIT_RING_MS = 30_000
     }
 }

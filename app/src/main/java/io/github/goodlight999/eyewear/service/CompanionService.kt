@@ -28,6 +28,7 @@ import io.github.goodlight999.eyewear.core.online.OnlineTranslator
 import io.github.goodlight999.eyewear.core.online.OnlineUsage
 import io.github.goodlight999.eyewear.core.online.TranscriptJoiner
 import io.github.goodlight999.eyewear.core.online.WebSocketLink
+import io.github.goodlight999.eyewear.core.online.OnlineProvider
 import io.github.goodlight999.eyewear.online.OnlinePlan
 import io.github.goodlight999.eyewear.online.OnlinePlayer
 import io.github.goodlight999.eyewear.agent.AgentDispatcher
@@ -54,6 +55,8 @@ import io.github.goodlight999.eyewear.ui.MainActivity
 import io.github.goodlight999.eyewear.util.Loudness
 import io.github.goodlight999.eyewear.util.Speaker
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -111,6 +114,8 @@ class CompanionService : LifecycleService() {
     private var voiceGender: VoiceGenderEstimator? = null
     private var translatorId: String? = null
     private val voiceGuess = SpeakerVoiceGuess()
+    /** 声の男女の計算を1つずつ動かす（モデルを同時に2か所から使わない）。 */
+    private val voiceDispatcher = Dispatchers.Default.limitedParallelism(1)
 
     // エージェント
     private var agentAsr: CohereAsr? = null
@@ -211,7 +216,6 @@ class CompanionService : LifecycleService() {
         // 端末の翻訳で始めるときだけ、モデルを外すのをやめる（オンラインなら外してかまわない）
         if (settings.translateEngine == TranslateEngine.DEVICE) { translateUnloadJob?.cancel(); translateUnloadJob = null }
         if (translateJob != null || agentJob != null) return
-        voiceGuess.reset()
         Loudness.reset()
         AppState.setMode(Mode.TRANSLATING)
         acquireWakeLock()
@@ -219,6 +223,8 @@ class CompanionService : LifecycleService() {
             try {
                 sessionLock.withLock {
                     currentCoroutineContext().ensureActive()
+                    // 前の翻訳の流れが終わってから消す（終わりかけの前の流れが、消したあとに古い判断を書かないように）
+                    voiceGuess.reset()
                     if (settings.translateEngine != TranslateEngine.DEVICE) {
                         // オンラインで翻訳する。使えなかったときだけ、設定に従って端末の翻訳に切り替える
                         if (!runOnline()) return@withLock
@@ -320,7 +326,10 @@ class CompanionService : LifecycleService() {
     }
 
     /** 書き起こし終えた1件（翻訳の待ち行列に入る）。 */
-    private class Heard(val item: Segment, val text: String, val gender: VoiceGender?, val t0: Long, val t1: Long)
+    private class Heard(val item: Segment, val text: String, val voice: Deferred<VoiceCue>?, val t0: Long, val t1: Long)
+
+    /** 読み上げの声を決めるもと。計算は翻訳と並べて動かし、決めるのは訳の順に行う（前の判断を引き継ぐため）。 */
+    private class VoiceCue(val fixed: VoiceGender?, val match: Boolean, val prob: Float?, val hz: Float?)
 
     /**
      * 書き起こしと翻訳を別々の流れで動かす。前の文を訳しているあいだに次の文を書き起こせるので、
@@ -350,10 +359,11 @@ class CompanionService : LifecycleService() {
                     AppState.add("${own.label}（訳さない）", src)
                     continue
                 }
-                // 読み上げる声は、元の声の特徴と高さで決める（訳さない自分の声は数えない）
-                val gender = if (settings.speakTranslation) voiceFor(seg) else null
+                // 読み上げる声は、元の声の特徴と高さで決める（訳さない自分の声は数えない）。
+                // 計算は翻訳と並べて動かし、訳を待つあいだに済ませる（書き起こしと翻訳のあいだで待たせない）
+                val voice = if (settings.speakTranslation) async(voiceDispatcher) { voiceCue(seg) } else null
                 AppState.add("原文", src)
-                heard.send(Heard(item, src, gender, t0, t1))
+                heard.send(Heard(item, src, voice, t0, t1))
             }
         } finally {
             heard.close()
@@ -378,6 +388,8 @@ class CompanionService : LifecycleService() {
                 context = settings.context.ifBlank { null },
             )
         }.getOrDefault("")
+        // 訳が空でも、声の判断は話された順に進めておく
+        val gender = h.voice?.await()?.let { applyVoice(it) }
         currentCoroutineContext().ensureActive()
         if (out.isBlank()) return
         val t2 = android.os.SystemClock.elapsedRealtime()
@@ -392,7 +404,7 @@ class CompanionService : LifecycleService() {
         )
         AppState.add("訳", out)
         if (settings.speakTranslation && AppState.mode.value == Mode.TRANSLATING) {
-            speaker.speak(out, settings.targetLang, gender = h.gender, rate = settings.speechRate / 100f)
+            speaker.speak(out, settings.targetLang, gender = gender, rate = settings.speechRate / 100f)
         }
     }
 
@@ -479,8 +491,9 @@ class CompanionService : LifecycleService() {
                     plan.params,
                     OnlineUsage(),
                 )
-                // 最初の一言で繋ぐのを待たないよう、先に繋いでおく（音は話し始めるまで送らない）
-                t.warmUp()
+                // 最初の一言で繋ぐのを待たないよう、先に繋いでおく（音は話し始めるまで送らない）。
+                // OpenAI は音のない接続の料金や扱いを確かめていないので、話し始めてから繋ぐ
+                if (plan.provider == OnlineProvider.GEMINI) t.warmUp()
                 var lastSaved = 0.0 to 0.0
                 var lastCheck = android.os.SystemClock.elapsedRealtime()
                 fun saveUsage() {
@@ -598,16 +611,23 @@ class CompanionService : LifecycleService() {
         }
     }
 
-    private fun voiceFor(seg: FloatArray): VoiceGender? = when (settings.voiceMode) {
-        // 声の特徴のモデルがあればそれで見分け、なければ声の高さだけで決める
-        VoiceMode.MATCH_SPEAKER -> {
-            val g = voiceGender
-            if (g != null) voiceGuess.updateProbability(runCatching { g.femaleProbability(seg) }.getOrNull())
-            else voiceGuess.update(VoicePitch.medianHz(seg))
+    private fun voiceCue(seg: FloatArray): VoiceCue = runCatching {
+        when (settings.voiceMode) {
+            // 声の特徴のモデルがあればそれで見分け、ないか計算に失敗したら声の高さだけで決める
+            VoiceMode.MATCH_SPEAKER -> {
+                val p = voiceGender?.let { g -> runCatching { g.femaleProbability(seg) }.getOrNull() }
+                VoiceCue(null, true, p, if (p == null) VoicePitch.medianHz(seg) else null)
+            }
+            VoiceMode.FEMALE -> VoiceCue(VoiceGender.FEMALE, false, null, null)
+            VoiceMode.MALE -> VoiceCue(VoiceGender.MALE, false, null, null)
+            VoiceMode.ENGINE_DEFAULT -> VoiceCue(null, false, null, null)
         }
-        VoiceMode.FEMALE -> VoiceGender.FEMALE
-        VoiceMode.MALE -> VoiceGender.MALE
-        VoiceMode.ENGINE_DEFAULT -> null
+    }.getOrElse { VoiceCue(null, true, null, null) }
+
+    private fun applyVoice(c: VoiceCue): VoiceGender? = when {
+        !c.match -> c.fixed
+        c.prob != null -> voiceGuess.updateProbability(c.prob)
+        else -> voiceGuess.update(c.hz)
     }
 
     private fun statusText(st: ModelStatus?): String = when (st) {
@@ -667,11 +687,19 @@ class CompanionService : LifecycleService() {
             translatorId = trSpec.id
         }
         // 読み上げの声を話している人に合わせるときだけ、男女を見分けるモデルも読み込む（なければ声の高さで決める）
-        if (settings.voiceMode == VoiceMode.MATCH_SPEAKER && voiceGender == null && models.isReady(ModelCatalog.SPEAKER_VOICE)) {
-            val f = File(models.dir(ModelCatalog.SPEAKER_VOICE), ModelCatalog.SPEAKER_VOICE.files.first().name)
-            voiceGender = runCatching { VoiceGenderEstimator(f.absolutePath) }
-                .onFailure { AppState.add("読み上げ", "声の男女を見分けるモデルを読み込めなかったので、声の高さで決めます") }
-                .getOrNull()
+        val wantsVoiceModel = settings.voiceMode == VoiceMode.MATCH_SPEAKER && settings.speakTranslation
+        if (!wantsVoiceModel) {
+            // 使わない設定に変えたなら外す（ここは翻訳の流れが始まる前なので、使っている途中ではない）
+            voiceGender?.release(); voiceGender = null
+        } else if (voiceGender == null) {
+            if (models.isReady(ModelCatalog.SPEAKER_VOICE)) {
+                val f = File(models.dir(ModelCatalog.SPEAKER_VOICE), ModelCatalog.SPEAKER_VOICE.files.first().name)
+                voiceGender = runCatching { VoiceGenderEstimator(f.absolutePath) }
+                    .onFailure { AppState.add("読み上げ", "声の男女を見分けるモデルを読み込めなかったので、声の高さで決めます") }
+                    .getOrNull()
+            } else {
+                AppState.add("読み上げ", "声の男女を見分けるモデルがないので、声の高さで決めます（「モデル」の欄から取得できます）")
+            }
         }
         if (loaded) {
             val end = android.os.SystemClock.elapsedRealtime()

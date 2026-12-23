@@ -47,9 +47,16 @@ class OnlinePlan(
                 instructions = if (provider == OnlineProvider.GEMINI) instructions(s) else null,
                 sourceTranscript = provider == OnlineProvider.GEMINI || s.openAiSourceTranscript,
             )
-            val params = GateParams(freeTpmLimit = if (tier == OnlineTier.FREE) GeminiLiveProtocol.FREE_TPM else null)
+            val params = GateParams(
+                // OpenAI には話し終わりを知らせる手段がないので、話し終わりのあとも長めに送り、最後の言葉の訳を出させる
+                tailMs = if (provider == OnlineProvider.OPENAI) OPENAI_TAIL_MS else GateParams().tailMs,
+                freeTpmLimit = if (tier == OnlineTier.FREE) GeminiLiveProtocol.FREE_TPM else null,
+            )
             return Result.success(OnlinePlan(provider, tier, protocol, cfg, params))
         }
+
+        /** OpenAI で、話し終わりのあとも送り続けるミリ秒（変更前と同じ）。 */
+        const val OPENAI_TAIL_MS = 2000
 
         fun keyLabel(name: String) = when (name) {
             ApiKeys.GEMINI_FREE -> "Gemini の無料枠のキー"

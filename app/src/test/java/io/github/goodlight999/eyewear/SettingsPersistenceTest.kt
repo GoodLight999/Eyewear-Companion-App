@@ -1,6 +1,8 @@
 package io.github.goodlight999.eyewear
 
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -9,6 +11,7 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import io.github.goodlight999.eyewear.core.SettingsBackup
@@ -139,6 +142,79 @@ class SettingsPersistenceTest {
         val s = Settings(app, PlainVault(app)).apply { speechRate = 130 }
         val failed = runCatching { s.importBackup("""{"format":"something-else"}""") }.exceptionOrNull()
         assertTrue(failed is SettingsBackup.BadFile)
+        assertEquals(130, Settings(app, PlainVault(app)).speechRate)
+    }
+
+    @Test fun typingOverASavedKeyDoesNotReplaceItUnlessSaveIsPressed() {
+        val s = Settings(app, PlainVault(app)).apply { setApiKey(ApiKeys.GEMINI_FREE, "AIzaGoodKey1234567890") }
+        var shown by mutableStateOf(true)
+        compose.mainClock.autoAdvance = false
+        compose.setContent { if (shown) SecretField(s, ApiKeys.GEMINI_FREE, "キー") }
+        // 誤って1文字打って手を止め、そのまま画面を離れる
+        compose.onNode(hasSetTextAction()).performTextInput("a")
+        compose.mainClock.advanceTimeBy(AUTO_SAVE_MS * 3)
+        shown = false
+        compose.mainClock.advanceTimeBy(100)
+        compose.waitForIdle()
+        assertEquals("AIzaGoodKey1234567890", Settings(app, PlainVault(app)).apiKey(ApiKeys.GEMINI_FREE))
+    }
+
+    @Test fun saveReplacesASavedKey() {
+        val s = Settings(app, PlainVault(app)).apply { setApiKey(ApiKeys.GEMINI_FREE, "AIzaOldKey1234567890") }
+        compose.setContent { SecretField(s, ApiKeys.GEMINI_FREE, "キー") }
+        compose.onNode(hasSetTextAction()).performTextInput("AIzaNewKey1234567890")
+        compose.onNodeWithText("保存").performClick()
+        compose.waitForIdle()
+        assertEquals("AIzaNewKey1234567890", Settings(app, PlainVault(app)).apiKey(ApiKeys.GEMINI_FREE))
+    }
+
+    @Test fun pastingSomethingThatIsNotAKeyDoesNotTouchTheSavedKey() {
+        val s = Settings(app, PlainVault(app)).apply { setApiKey(ApiKeys.GEMINI_FREE, "AIzaGoodKey1234567890") }
+        app.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("", "https://example.com/page"))
+        compose.setContent { SecretField(s, ApiKeys.GEMINI_FREE, "キー") }
+        compose.onNodeWithText("貼り付けて保存").performClick()
+        compose.waitForIdle()
+        assertEquals("AIzaGoodKey1234567890", Settings(app, PlainVault(app)).apiKey(ApiKeys.GEMINI_FREE))
+        compose.onNodeWithText("コピーした文字がキーに見えないので、保存しませんでした").assertExists()
+    }
+
+    @Test fun pastingAKeySavesItAtOnce() {
+        val s = Settings(app, PlainVault(app))
+        app.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("", " AIzaPastedKey1234567890 \n"))
+        compose.setContent { SecretField(s, ApiKeys.GEMINI_FREE, "キー") }
+        compose.onNodeWithText("貼り付けて保存").performClick()
+        compose.waitForIdle()
+        assertEquals("AIzaPastedKey1234567890", Settings(app, PlainVault(app)).apiKey(ApiKeys.GEMINI_FREE))
+    }
+
+    @Test fun oddValuesInAnImportedFileDoNotBreakReading() {
+        // 別の版のファイルや手で直したファイル: 型違い・ない名前の選択肢・範囲外の数
+        val file = """{"format":"eyewear-companion-settings","version":1,"settings":{
+            "speechRate":{"t":"s","v":"120"},
+            "defaultTarget":{"t":"s","v":"NO_SUCH_AGENT"},
+            "agentMic":{"t":"i","v":3},
+            "historyTurns":{"t":"i","v":-1},
+            "asrThreads":{"t":"i","v":0},
+            "llmThreads":{"t":"i","v":9999},
+            "speakTranslation":{"t":"s","v":"yes"}
+        }}"""
+        Settings(app, PlainVault(app)).importBackup(file)
+        val s = Settings(app, PlainVault(app))
+        assertEquals(DEFAULT_RATE, s.speechRate)
+        assertEquals(io.github.goodlight999.eyewear.core.AgentTarget.CLAUDE, s.defaultTarget)
+        assertEquals(MicSource.GLASSES, s.agentMic)
+        assertTrue(s.historyTurns >= 0)
+        assertTrue(s.asrThreads in 1..8)
+        assertTrue(s.llmThreads in 1..8)
+        s.speakTranslation // 落ちない
+    }
+
+    private companion object { const val DEFAULT_RATE = 120 }
+
+    @Test fun importSkipsValuesWhoseTypeDiffersFromWhatIsSaved() {
+        val s = Settings(app, PlainVault(app)).apply { speechRate = 130 }
+        val r = s.importBackup("""{"format":"eyewear-companion-settings","version":1,"settings":{"speechRate":{"t":"s","v":"120"}}}""")
+        assertEquals(1, r.skipped)
         assertEquals(130, Settings(app, PlainVault(app)).speechRate)
     }
 }

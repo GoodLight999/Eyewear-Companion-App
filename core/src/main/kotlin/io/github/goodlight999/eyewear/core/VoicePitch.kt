@@ -114,7 +114,7 @@ class SpeakerVoiceGuess {
 
     /**
      * [GenderModel] の女性らしさ（0〜1）で決める。[MALE_PROB_BELOW] 未満なら男性、[FEMALE_PROB_FROM] 以上なら女性、
-     * あいだは自信がないので直前の判断を続ける（公開データで会話を真似て試すと、0.3〜0.7 を続ける形が一番よく当たった）。
+     * あいだは自信がないので直前の判断を続ける（公開データで会話を真似て試すと、0.3〜0.7 を続ける形が一番よく当たったが、0.4〜0.6 などとの差は0.1ポイントほどで偶然の範囲）。
      */
     fun updateProbability(p: Float?): VoiceGender? {
         when {

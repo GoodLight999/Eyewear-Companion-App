@@ -124,24 +124,36 @@ internal fun SecretField(settings: Settings, name: String, label: String) {
     var lastSaved by remember { mutableStateOf("") }
     var note by remember { mutableStateOf<String?>(null) }
     var noteIsError by remember { mutableStateOf(false) }
+    /** 開いたときにキーがすでにあった（あるキーは、自動では置き換えない。「保存」か完了キーで置き換える）。 */
+    var replacing by remember { mutableStateOf(saved) }
     fun save(value: String) {
         if (value.isBlank() || value == lastSaved) return
         val r = settings.setApiKey(name, value)
         noteIsError = !r.saved
         note = r.message ?: if (r.saved) "保存しました。アプリを閉じても残ります" else null
-        if (r.saved) { saved = true; lastSaved = value }
+        if (r.saved) {
+            saved = true; lastSaved = value
+            // キーらしい長さのものを保存したら、そのあとの打ち間違いでは置き換えない（置き換えは「保存」か完了キーで）
+            if (value.length >= MIN_KEY_LENGTH) replacing = true
+        }
     }
     // 手を止めて0.8秒たったら保存する
     LaunchedEffect(text) {
-        if (text.isBlank() || text == lastSaved) return@LaunchedEffect
+        if (replacing || text.isBlank() || text == lastSaved) return@LaunchedEffect
         delay(AUTO_SAVE_MS)
         save(text)
     }
     // 保存する前に画面を離れても（下へ流す・アプリを閉じる）、入れたキーは保存する
-    DisposableEffect(Unit) { onDispose { save(text) } }
+    DisposableEffect(Unit) { onDispose { if (!replacing) save(text) } }
     Text(label, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
+    val typing = text.isNotBlank() && text != lastSaved
     Text(
-        if (saved) "● 保存済み" else "○ まだ入っていません",
+        when {
+            typing && replacing -> "● 保存済み（入れ直したキーは、まだ保存していません。「保存」を押してください）"
+            typing -> "○ 入力中（手を止めると保存します）"
+            saved -> "● 保存済み"
+            else -> "○ まだ入っていません"
+        },
         fontSize = 13.sp, fontWeight = if (saved) FontWeight.SemiBold else FontWeight.Normal,
         color = if (saved) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(bottom = 2.dp),
@@ -153,19 +165,27 @@ internal fun SecretField(settings: Settings, name: String, label: String) {
         visualTransformation = PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
         keyboardActions = KeyboardActions(onDone = { save(text) }),
-        placeholder = { Text(if (saved) "入れ直すときだけ貼り付け" else "貼り付けると自動で保存します") },
+        placeholder = { Text(if (replacing) "入れ直すときは、貼り付けて「保存」" else "貼り付けると自動で保存します") },
         modifier = Modifier.fillMaxWidth(),
     )
     Row {
         Button(onClick = {
             val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip
             val pasted = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-            if (pasted.isBlank()) { noteIsError = true; note = "コピーした文字がありません" } else { text = pasted; save(pasted) }
+            val p = pasted.trim()
+            when {
+                p.isEmpty() -> { noteIsError = true; note = "コピーした文字がありません" }
+                // URL・メールアドレス・文章など、キーに見えないものは保存しない（保存済みのキーを消さないように）
+                p.length < MIN_KEY_LENGTH || "://" in p || '@' in p || p.any { it.isWhitespace() } -> {
+                    noteIsError = true; note = "コピーした文字がキーに見えないので、保存しませんでした"
+                }
+                else -> { text = p; lastSaved = ""; save(p) }
+            }
         }) { Text("貼り付けて保存") }
         Spacer(Modifier.width(8.dp))
         OutlinedButton(enabled = text.isNotBlank(), onClick = { lastSaved = ""; save(text) }) { Text("保存") }
         if (saved) TextButton(onClick = {
-            settings.setApiKey(name, null); saved = false; text = ""; lastSaved = ""; noteIsError = false; note = "消しました"
+            settings.setApiKey(name, null); saved = false; replacing = false; text = ""; lastSaved = ""; noteIsError = false; note = "消しました"
         }) { Text("消す") }
     }
     note?.let {
@@ -175,3 +195,6 @@ internal fun SecretField(settings: Settings, name: String, label: String) {
 
 /** キーを打つ手が止まってから保存するまでのミリ秒。 */
 internal const val AUTO_SAVE_MS = 800L
+
+/** 「貼り付けて保存」で受け付けるキーの最小の長さ（Gemini のキーは39字、OpenAI のキーはそれより長い）。 */
+internal const val MIN_KEY_LENGTH = 20

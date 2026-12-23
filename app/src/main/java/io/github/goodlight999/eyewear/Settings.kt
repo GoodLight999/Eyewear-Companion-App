@@ -10,6 +10,7 @@ import io.github.goodlight999.eyewear.core.SettingsBackup
 import io.github.goodlight999.eyewear.core.online.OnlineProvider
 import io.github.goodlight999.eyewear.online.KeyVault
 import io.github.goodlight999.eyewear.online.SecretStore
+import io.github.goodlight999.eyewear.util.Speaker
 import java.time.LocalDate
 import java.time.LocalDateTime
 
@@ -65,64 +66,71 @@ enum class TranslateEngine(val label: String) {
 class Settings(context: Context, private val secrets: KeyVault = SecretStore(context)) {
     private val p: SharedPreferences = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
+    // 読み込んだファイルなどで型や名前が違う値が入っていても落ちないように、既定値に戻して読む
+    private fun int(name: String, def: Int): Int = runCatching { p.getInt(name, def) }.getOrDefault(def)
+    private fun bool(name: String, def: Boolean): Boolean = runCatching { p.getBoolean(name, def) }.getOrDefault(def)
+    private fun str(name: String, def: String): String = runCatching { p.getString(name, def) }.getOrNull() ?: def
+    private inline fun <reified E : Enum<E>> enum(name: String, def: E): E =
+        runCatching { enumValueOf<E>(p.getString(name, def.name) ?: def.name) }.getOrDefault(def)
+
     var sourceLang: String
-        get() = p.getString("sourceLang", "en")!!
+        get() = str("sourceLang", "en")
         set(v) = p.edit().putString("sourceLang", v).apply()
 
     var targetLang: String
-        get() = p.getString("targetLang", "ja")!!
+        get() = str("targetLang", "ja")
         set(v) = p.edit().putString("targetLang", v).apply()
 
     /** 日本語訳の文体。null は指定なし（モデル任せ）。 */
     var form: PlamoPrompt.Form?
-        get() = p.getString("form", null)?.let { runCatching { PlamoPrompt.Form.valueOf(it) }.getOrNull() }
+        get() = runCatching { p.getString("form", null)?.let { PlamoPrompt.Form.valueOf(it) } }.getOrNull()
         set(v) = p.edit().putString("form", v?.name).apply()
 
     var translateAsrModel: String
-        get() = p.getString("translateAsrModel", "cohere-nano")!!
+        get() = str("translateAsrModel", "cohere-nano")
         set(v) = p.edit().putString("translateAsrModel", v).apply()
 
     var agentAsrModel: String
-        get() = p.getString("agentAsrModel", "cohere-2b")!!
+        get() = str("agentAsrModel", "cohere-2b")
         set(v) = p.edit().putString("agentAsrModel", v).apply()
 
     var translatorModel: String
-        get() = p.getString("translatorModel", "plamo3-0.8b-q4_0")!!
+        get() = str("translatorModel", "plamo3-0.8b-q4_0")
         set(v) = p.edit().putString("translatorModel", v).apply()
 
 
     var agentMic: MicSource
-        get() = MicSource.valueOf(p.getString("agentMic", MicSource.GLASSES.name)!!)
+        get() = enum("agentMic", MicSource.GLASSES)
         set(v) = p.edit().putString("agentMic", v.name).apply()
 
     /** 訳をメガネで読み上げるか（切ると画面表示だけ） */
     var speakTranslation: Boolean
-        get() = p.getBoolean("speakTranslation", true)
+        get() = bool("speakTranslation", true)
         set(v) = p.edit().putBoolean("speakTranslation", v).apply()
 
     /** 読み上げの音量（％）。100 で端末のメディア音量のまま、200 まで持ち上げられる。 */
     var speechVolume: Int
-        get() = p.getInt("speechVolume", 100)
+        get() = int("speechVolume", 100).coerceIn(0, Speaker.MAX_VOLUME)
         set(v) = p.edit().putInt("speechVolume", v).apply()
 
     /** 訳を読み上げる速さ（％）。100 が端末の標準。 */
     var speechRate: Int
-        get() = p.getInt("speechRate", 120)
+        get() = int("speechRate", 120).coerceIn(Speaker.MIN_RATE, Speaker.MAX_RATE)
         set(v) = p.edit().putInt("speechRate", v).apply()
 
     /** 周りの騒音に合わせて読み上げを大きくするか */
     var autoVolume: Boolean
-        get() = p.getBoolean("autoVolume", true)
+        get() = bool("autoVolume", true)
         set(v) = p.edit().putBoolean("autoVolume", v).apply()
 
     /** 騒音に合わせる強さ（％）。100 でうるさい場所なら最大 +12dB */
     var autoVolumeStrength: Int
-        get() = p.getInt("autoVolumeStrength", 50)
+        get() = int("autoVolumeStrength", 50).coerceIn(0, 100)
         set(v) = p.edit().putInt("autoVolumeStrength", v).apply()
 
     /** 訳す先の言語（targetLang）で話された声は、訳さず読み上げもしない。 */
     var skipOwnLanguage: Boolean
-        get() = p.getBoolean("skipOwnLanguage", true)
+        get() = bool("skipOwnLanguage", true)
         set(v) = p.edit().putBoolean("skipOwnLanguage", v).apply()
 
     var voiceMode: VoiceMode
@@ -131,38 +139,38 @@ class Settings(context: Context, private val secrets: KeyVault = SecretStore(con
 
     /** 訳の一貫性のためにプロンプトへ含める直前の訳の数 */
     var historyTurns: Int
-        get() = p.getInt("historyTurns", 2)
+        get() = int("historyTurns", 2).coerceIn(0, 8)
         set(v) = p.edit().putInt("historyTurns", v).apply()
 
     var asrThreads: Int
-        get() = p.getInt("asrThreads", 2)
+        get() = int("asrThreads", 2).coerceIn(1, 8)
         set(v) = p.edit().putInt("asrThreads", v).apply()
 
     var llmThreads: Int
-        get() = p.getInt("llmThreads", 4)
+        get() = int("llmThreads", 4).coerceIn(1, 8)
         set(v) = p.edit().putInt("llmThreads", v).apply()
 
     /** 翻訳の参考情報（場面の説明など） */
     var context: String
-        get() = p.getString("context", "")!!
+        get() = str("context", "")
         set(v) = p.edit().putString("context", v).apply()
 
     /** 用語集。1行に「原語 => 訳語」 */
     var glossary: String
-        get() = p.getString("glossary", "")!!
+        get() = str("glossary", "")
         set(v) = p.edit().putString("glossary", v).apply()
 
     var defaultTarget: AgentTarget
-        get() = AgentTarget.valueOf(p.getString("defaultTarget", AgentTarget.CLAUDE.name)!!)
+        get() = enum("defaultTarget", AgentTarget.CLAUDE)
         set(v) = p.edit().putString("defaultTarget", v.name).apply()
 
     fun route(t: AgentTarget): AgentRoute =
-        AgentRoute.valueOf(p.getString("route_${t.name}", AgentRoute.AUTO.name)!!)
+        enum("route_${t.name}", AgentRoute.AUTO)
 
     fun setRoute(t: AgentTarget, r: AgentRoute) = p.edit().putString("route_${t.name}", r.name).apply()
 
     /** 使う人が足した呼び名（読点区切りの入力のまま）。既定は空。 */
-    fun extraNames(t: AgentTarget): String = p.getString("names_${t.name}", "")!!
+    fun extraNames(t: AgentTarget): String = str("names_${t.name}", "")
 
     fun setExtraNames(t: AgentTarget, v: String) = p.edit().putString("names_${t.name}", v).apply()
 
@@ -170,22 +178,22 @@ class Settings(context: Context, private val secrets: KeyVault = SecretStore(con
         AgentTarget.entries.associateWith { AgentRouter.parseNames(extraNames(it)) }
 
     var speakAgentReply: Boolean
-        get() = p.getBoolean("speakAgentReply", true)
+        get() = bool("speakAgentReply", true)
         set(v) = p.edit().putBoolean("speakAgentReply", v).apply()
 
     /** Termux 側の受け口スクリプト（README の手順で置く） */
     var termuxScript: String
-        get() = p.getString("termuxScript", "/data/data/com.termux/files/home/bin/eyewear-ask")!!
+        get() = str("termuxScript", "/data/data/com.termux/files/home/bin/eyewear-ask")
         set(v) = p.edit().putString("termuxScript", v).apply()
 
     /** 自動操作で返事を待つ最長秒数 */
     var automationTimeoutSec: Int
-        get() = p.getInt("automationTimeoutSec", 120)
+        get() = int("automationTimeoutSec", 120).coerceAtLeast(10)
         set(v) = p.edit().putInt("automationTimeoutSec", v).apply()
 
     /** 自動操作のあと元の画面（ホーム）に戻すか */
     var automationGoHome: Boolean
-        get() = p.getBoolean("automationGoHome", true)
+        get() = bool("automationGoHome", true)
         set(v) = p.edit().putBoolean("automationGoHome", v).apply()
 
     /**
@@ -193,12 +201,12 @@ class Settings(context: Context, private val secrets: KeyVault = SecretStore(con
      * 外すと合わせて約1.5GB空くが、次に翻訳を始めるときに読み込み直す時間がかかる。
      */
     var releaseTranslateModelsOnStop: Boolean
-        get() = p.getBoolean("releaseTranslateModelsOnStop", true)
+        get() = bool("releaseTranslateModelsOnStop", true)
         set(v) = p.edit().putBoolean("releaseTranslateModelsOnStop", v).apply()
 
     /** エージェント用の大きい書き起こしモデルを使わなくなってから外すまでの分数。0 で外さない。 */
     var unloadAgentAsrAfterMin: Int
-        get() = p.getInt("unloadAgentAsrAfterMin", 10)
+        get() = int("unloadAgentAsrAfterMin", 10).coerceAtLeast(0)
         set(v) = p.edit().putInt("unloadAgentAsrAfterMin", v).apply()
 
     /**
@@ -206,16 +214,16 @@ class Settings(context: Context, private val secrets: KeyVault = SecretStore(con
      * 入れると音楽アプリより先にこのアプリがボタンを受け取るので、既定は切ってある。
      */
     var mediaButtonForAgent: Boolean
-        get() = p.getBoolean("mediaButtonForAgent", false)
+        get() = bool("mediaButtonForAgent", false)
         set(v) = p.edit().putBoolean("mediaButtonForAgent", v).apply()
 
     /** ロック画面のままでもメガネのダブルタップを受け付けるか */
     var showWhenLocked: Boolean
-        get() = p.getBoolean("showWhenLocked", true)
+        get() = bool("showWhenLocked", true)
         set(v) = p.edit().putBoolean("showWhenLocked", v).apply()
 
     var glassesMicMethod: GlassesMicMethod
-        get() = runCatching { GlassesMicMethod.valueOf(p.getString("glassesMicMethod", "AUTO")!!) }.getOrDefault(GlassesMicMethod.AUTO)
+        get() = runCatching { GlassesMicMethod.valueOf(str("glassesMicMethod", "AUTO")) }.getOrDefault(GlassesMicMethod.AUTO)
         set(v) = p.edit().putString("glassesMicMethod", v.name).apply()
 
     /**
@@ -223,25 +231,25 @@ class Settings(context: Context, private val secrets: KeyVault = SecretStore(con
      * Android は応えがないと5秒間つぎの呼び出しを受け付けない。応えると通話用経路が一瞬開く。
      */
     var ackHeadsetWithPhoneMic: Boolean
-        get() = p.getBoolean("ackHeadsetWithPhoneMic", false)
+        get() = bool("ackHeadsetWithPhoneMic", false)
         set(v) = p.edit().putBoolean("ackHeadsetWithPhoneMic", v).apply()
 
     /** メガネの Bluetooth アドレス。空ならペアリング済みの中から名前に Eyewear を含むものを使う */
     var glassesAddress: String
-        get() = p.getString("glassesAddress", "")!!
+        get() = str("glassesAddress", "")
         set(v) = p.edit().putString("glassesAddress", v).apply()
 
     var glassesProfile: EyewearProfile
-        get() = runCatching { EyewearProfile.valueOf(p.getString("glassesProfile", "EVIAN")!!) }.getOrDefault(EyewearProfile.EVIAN)
+        get() = runCatching { EyewearProfile.valueOf(str("glassesProfile", "EVIAN")) }.getOrDefault(EyewearProfile.EVIAN)
         set(v) = p.edit().putString("glassesProfile", v.name).apply()
 
     var sppChannel: SppChannel
-        get() = runCatching { SppChannel.valueOf(p.getString("sppChannel", "AUTO")!!) }.getOrDefault(SppChannel.AUTO)
+        get() = runCatching { SppChannel.valueOf(str("sppChannel", "AUTO")) }.getOrDefault(SppChannel.AUTO)
         set(v) = p.edit().putString("sppChannel", v.name).apply()
 
     /** メガネの返事を待つミリ秒（1回の問い合わせごと） */
     var glassesReplyMs: Int
-        get() = p.getInt("glassesReplyMs", 800)
+        get() = int("glassesReplyMs", 800).coerceIn(200, 5000)
         set(v) = p.edit().putInt("glassesReplyMs", v).apply()
 
     // ---------- オンライン翻訳 ----------
@@ -257,12 +265,12 @@ class Settings(context: Context, private val secrets: KeyVault = SecretStore(con
 
     /** オンラインで繋がらない・鍵が違う・上限に達したとき、端末の翻訳に切り替えるか。 */
     var onlineFallback: Boolean
-        get() = p.getBoolean("onlineFallback", true)
+        get() = bool("onlineFallback", true)
         set(v) = p.edit().putBoolean("onlineFallback", v).apply()
 
     /** OpenAI で原文の文字も受け取るか（書き起こしに別の料金がかかる）。 */
     var openAiSourceTranscript: Boolean
-        get() = p.getBoolean("openAiSourceTranscript", false)
+        get() = bool("openAiSourceTranscript", false)
         set(v) = p.edit().putBoolean("openAiSourceTranscript", v).apply()
 
     /** API キーは暗号化して別の場所に置く（[SecretStore]）。画面には保存済みかどうかだけ出す。 */
@@ -315,7 +323,7 @@ class Settings(context: Context, private val secrets: KeyVault = SecretStore(con
 
     /** 端末の翻訳で、話し終わりとみなす無音の長さ（ミリ秒）。短いほど早く訳し始めるが、文の途中で切れやすい。 */
     var segmentSilenceMs: Int
-        get() = p.getInt("segmentSilenceMs", 500)
+        get() = int("segmentSilenceMs", 500).coerceAtLeast(100)
         set(v) = p.edit().putInt("segmentSilenceMs", v).apply()
 
     // ---------- 書き出しと読み込み ----------
@@ -341,8 +349,13 @@ class Settings(context: Context, private val secrets: KeyVault = SecretStore(con
         val parsed = SettingsBackup.decode(text)
         val e = p.edit()
         var n = 0
+        val current = p.all
+        var skippedType = 0
         for ((name, v) in parsed.settings) {
             if (name in NOT_EXPORTED) continue
+            // 今ある値と型が違うものは入れない（別の版のファイルや手で直したファイルで、読むときに困らないように）
+            val now = current[name]
+            if (now != null && !sameType(now, v)) { skippedType++; continue }
             when (v) {
                 is String -> e.putString(name, v)
                 is Boolean -> e.putBoolean(name, v)
@@ -361,12 +374,22 @@ class Settings(context: Context, private val secrets: KeyVault = SecretStore(con
             if (name !in ApiKeys.ALL) { failed++; continue }
             if (setApiKey(name, key).saved) saved++ else failed++
         }
-        return ImportResult(n, saved, failed, parsed.skipped)
+        return ImportResult(n, saved, failed, parsed.skipped + skippedType)
+    }
+
+    private fun sameType(a: Any, b: Any): Boolean = when (a) {
+        is String -> b is String
+        is Boolean -> b is Boolean
+        is Int -> b is Int
+        is Long -> b is Long
+        is Float -> b is Float
+        is Set<*> -> b is Set<*>
+        else -> false
     }
 
     /** 読み込んだあと画面を描き直すので、その知らせを一度だけ渡すための置き場。 */
     var lastImportNote: String?
-        get() = p.getString("lastImportNote", null)
+        get() = runCatching { p.getString("lastImportNote", null) }.getOrNull()
         set(v) { p.edit().putString("lastImportNote", v).commit() }
 
     fun takeImportNote(): String? = lastImportNote?.also { lastImportNote = null }

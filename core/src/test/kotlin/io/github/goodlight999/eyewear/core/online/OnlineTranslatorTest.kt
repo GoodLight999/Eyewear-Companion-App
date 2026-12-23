@@ -202,7 +202,8 @@ class OnlineTranslatorTest {
         r.run(2_500, speech = false)
         // 3本目にも、待つあいだの話し声が届く（直前の1.5秒の無音だけにならない）
         assertEquals(3, r.links.size)
-        assertTrue(r.links[2].audioMs >= 2_500, "${r.links[2].audioMs}")
+        // 話し声（0.3秒＋0.64秒）と話し終わりのあとの1秒だけを送り、待つあいだの無音は送らない
+        assertTrue(r.links[2].audioMs in 1_800.0..2_600.0, "${r.links[2].audioMs}")
     }
 
     @Test
@@ -214,7 +215,84 @@ class OnlineTranslatorTest {
         r.links[0].onEvent(LiveEvent.Failed(FailKind.SERVER, "no setup reply"))
         r.run(3_000, speech = false)
         assertEquals(2, r.links.size)
-        assertTrue(r.links[1].audioMs >= 1_500, "${r.links[1].audioMs}")
+        // 話し声と、その前後だけを送る（黙っていた5秒と3秒は送らない）
+        assertTrue(r.links[1].audioMs in 1_200.0..2_400.0, "${r.links[1].audioMs}")
+    }
+
+    @Test
+    fun aLongSilenceBeforeTheHandshakeFailsIsNotSentAgain() {
+        val r = Rig()
+        r.run(320, speech = true)
+        r.run(9_000, speech = false)
+        r.links[0].onEvent(LiveEvent.Failed(FailKind.SERVER, "no setup reply"))
+        r.run(3_000, speech = false)
+        assertEquals(2, r.links.size)
+        assertTrue(r.links[1].audioMs in 1_200.0..2_400.0, "${r.links[1].audioMs}")
+    }
+
+    @Test
+    fun aShortWordWhileWaitingLongSendsOnlyThatWord() {
+        val r = Rig()
+        // 4回続けて失敗させ、次に繋ぐまで8秒待つ状態にする
+        r.run(100, speech = true)
+        for (wait in listOf(1_100, 2_100, 4_100)) {
+            r.links.last().onEvent(LiveEvent.Failed(FailKind.NETWORK, "down"))
+            r.run(wait, speech = true)
+        }
+        val last = r.links.last()
+        last.onEvent(LiveEvent.Failed(FailKind.NETWORK, "down"))
+        assertEquals(4, r.links.size)
+        // 待つあいだに0.3秒だけ話して黙る
+        r.run(320, speech = true)
+        r.run(9_000, speech = false)
+        assertEquals(5, r.links.size)
+        // 送り直す分と、0.3秒の話し声とその前後だけ（待つあいだの無音はまとめて送らない）
+        assertTrue(r.links[4].audioMs <= last.audioMs + 320 + 1_000 + 200, "${last.audioMs} → ${r.links[4].audioMs}")
+    }
+
+    @Test
+    fun silenceWeSkippedIsNotReplayedAfterTheNextFailure() {
+        val r = Rig()
+        r.run(100, speech = true)
+        r.links[0].onEvent(LiveEvent.Failed(FailKind.NETWORK, "down"))
+        r.run(7_000, speech = false)
+        // 長く黙ってから話し始め、繋ぎ直した接続も受け付けられる前に切れる
+        r.run(1_000, speech = true)
+        val second = r.links.last()
+        second.onEvent(LiveEvent.Failed(FailKind.NETWORK, "down"))
+        r.run(3_000, speech = false)
+        val third = r.links.last()
+        assertTrue(third !== second)
+        assertTrue(third.audioMs <= second.audioMs + 1_100, "${second.audioMs} → ${third.audioMs}")
+    }
+
+    @Test
+    fun speechIsKeptWhenAnUnreadyLinkFailsAfterALongSilence() {
+        // 受け付けられない接続の失敗が分かるまで15秒かかっても、その前の話し声は送り直す
+        val r = Rig()
+        r.run(1_000, speech = true)
+        r.run(15_000, speech = false)
+        r.links[0].onEvent(LiveEvent.Failed(FailKind.NETWORK, "timeout"))
+        r.run(2_000, speech = false)
+        assertEquals(2, r.links.size)
+        assertTrue(r.links[1].audioMs >= 1_000, "${r.links[1].audioMs}")
+        assertTrue(r.links[1].audioMs <= 4_000, "${r.links[1].audioMs}")
+    }
+
+    @Test
+    fun aStableLinkEndingWithGoAwayResetsTheCount() {
+        val r = Rig(GateParams(maxFailures = 2))
+        r.run(300, speech = true)
+        r.links[0].onEvent(LiveEvent.Failed(FailKind.NETWORK, "down"))
+        r.run(1_500, speech = false)
+        r.run(300, speech = true)
+        r.links[1].onEvent(LiveEvent.Ready)
+        r.run(60_000, speech = true)
+        r.links[1].onEvent(LiveEvent.GoAway(10.0))
+        r.run(300, speech = true)
+        r.links[2].onEvent(LiveEvent.Failed(FailKind.NETWORK, "down"))
+        r.settle()
+        assertTrue(synchronized(r.events) { r.events.none { it is LiveEvent.Failed } })
     }
 
     @Test
