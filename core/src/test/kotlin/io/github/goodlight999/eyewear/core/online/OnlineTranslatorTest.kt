@@ -206,6 +206,34 @@ class OnlineTranslatorTest {
     }
 
     @Test
+    fun speechIsKeptWhenTheFirstHandshakeFailsLater() {
+        // 最初の接続が受け付けられないまま数秒後に切れても、短い話し声は落とさず次の接続で送る
+        val r = Rig()
+        r.run(320, speech = true)
+        r.run(5_000, speech = false)
+        r.links[0].onEvent(LiveEvent.Failed(FailKind.SERVER, "no setup reply"))
+        r.run(3_000, speech = false)
+        assertEquals(2, r.links.size)
+        assertTrue(r.links[1].audioMs >= 1_500, "${r.links[1].audioMs}")
+    }
+
+    @Test
+    fun aNewLinkAfterALocalIdleCloseStartsAsNotReady() {
+        // 黙って閉じた（受け付け済みだった）接続のあと、次の接続が受け付けられずに切れても、話し声を送り直す
+        val r = Rig(GateParams(idleCloseMs = 10_000))
+        r.run(500, speech = true)
+        r.links[0].onEvent(LiveEvent.Ready)
+        r.run(11_000, speech = false)
+        assertTrue(r.links[0].closed)
+        r.run(320, speech = true)
+        r.run(2_000, speech = false)
+        r.links[1].onEvent(LiveEvent.Failed(FailKind.NETWORK, "down"))
+        r.run(3_000, speech = false)
+        assertEquals(3, r.links.size)
+        assertTrue(r.links[2].audioMs >= 1_500, "${r.links[2].audioMs}")
+    }
+
+    @Test
     fun aDropWhileSilentDoesNotReconnectOnItsOwn() {
         // 受け付け済みの接続が、話し終わって黙っているあいだに切れても、黙っているうちは繋ぎ直さない（無音を送らない）
         val r = Rig()

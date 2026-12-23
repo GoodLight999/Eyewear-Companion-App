@@ -48,7 +48,8 @@ class OnlineTranslator(
 ) {
     private enum class State { IDLE, STREAMING, HOLDING }
 
-    private class Frame(val pcm: ByteArray, var sent: Boolean)
+    /** [speech] はこの音が話し声の途中だったか、[replay] は届いたか分からないので送り直す音か。 */
+    private class Frame(val pcm: ByteArray, var sent: Boolean, val speech: Boolean, var replay: Boolean = false)
 
     private val lock = Any()
     private var state = State.IDLE
@@ -87,11 +88,12 @@ class OnlineTranslator(
         synchronized(lock) {
             if (stopped) return
             val now = clock()
-            val f = Frame(pcm, sent = false)
+            val f = Frame(pcm, sent = false, speech = speech)
             ring.addLast(f); ringMs += frameMs
             // 直近 preRollMs ぶんだけ残す。繋ぎ直しを待っているあいだは、待つあいだの話し声も落とさないよう長めに残す
             // 繋いだばかりでまだ受け付けられていない（Ready 前の）接続に送った分も、届いたとは限らないので長めに残す
-            val waiting = (link == null && (now < retryAt || spokeWhileWaiting)) || (link != null && readyAt == 0L && failures > 0)
+            // 最初の接続でも、受け付けられる前に話し声を送ったなら同じように長めに残す（その接続が受け付けられずに切れても送り直せるように）
+            val waiting = (link == null && (now < retryAt || spokeWhileWaiting)) || (link != null && readyAt == 0L && sentSpeech)
             val keepMs = if (waiting) maxOf(params.preRollMs, WAIT_RING_MS) else params.preRollMs
             while (ring.size > 1) {
                 val firstMs = ring.first().pcm.size * 1000.0 / 2 / protocol.inputRate
@@ -110,6 +112,7 @@ class OnlineTranslator(
                 }
                 warm = false
                 sentSpeech = true
+                if (state != State.STREAMING) dropOldSilence()
                 state = State.STREAMING
                 sendUnsent()
             } else when (state) {
@@ -148,10 +151,27 @@ class OnlineTranslator(
         }
     }
 
+    /**
+     * 送り始めるとき、まだ送っていない音のうち、最初の話し声（か送り直す音）より [GateParams.preRollMs] 以上前のものは送らない。
+     * 溜めを長めに残しているあいだ（受け付けを待つ・繋ぎ直しを待つ）に溜まった無音を、まとめて送らないため。
+     */
+    private fun dropOldSilence() {
+        val first = ring.indexOfFirst { !it.sent && (it.speech || it.replay) }
+        if (first < 0) return
+        var ms = 0.0
+        var keepFrom = first
+        while (keepFrom > 0 && ms < params.preRollMs) {
+            keepFrom--
+            ms += ring[keepFrom].pcm.size * 1000.0 / 2 / protocol.inputRate
+        }
+        for (i in 0 until keepFrom) if (!ring[i].sent && !ring[i].replay) ring[i].sent = true
+    }
+
     private fun sendUnsent() {
         for (f in ring) {
             if (f.sent) continue
             f.sent = true
+            f.replay = false
             for (c in chunker.add(f.pcm)) sendChunk(c)
         }
     }
@@ -200,6 +220,8 @@ class OnlineTranslator(
         val l = factory.open { e -> onLinkEvent({ self }, e) }
         self = l
         sentSpeech = false
+        // 新しい接続は、受け付けられるまで「まだ」として扱う（こちらから閉じた前の接続の受け付け時刻を引き継がない）
+        readyAt = 0L
         return l
     }
 
@@ -267,7 +289,7 @@ class OnlineTranslator(
 
     /** 届いたか分からない直近の音を、次の接続でもう一度送れるようにする。 */
     private fun replayRing() {
-        for (f in ring) f.sent = false
+        for (f in ring) if (f.sent) { f.sent = false; f.replay = true }
         chunker.reset()
     }
 
