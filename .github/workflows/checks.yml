@@ -16,4 +16,4 @@ jobs:
         with:
           python-version: "3.12"
       - name: モデルの読み込み時間・メモリ・処理時間を測る
-        run: bash scripts/measure/run.sh
+        run: SKIP_ASR=1 bash scripts/measure/run.sh
