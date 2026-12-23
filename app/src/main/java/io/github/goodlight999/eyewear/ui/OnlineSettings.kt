@@ -2,12 +2,15 @@ package io.github.goodlight999.eyewear.ui
 
 import android.content.ClipboardManager
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -20,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -48,6 +52,8 @@ internal fun OnlineTranslateSettings(settings: Settings) {
     }
     if (engine == TranslateEngine.DEVICE) {
         Note("端末に保存したモデルだけで訳します。電波がなくても使え、音は端末の外に出ません。")
+        Note("オンラインで訳すときは、上の「翻訳のしかた」を押して選びます。キーは先に入れておけます。")
+        ApiKeyFields(settings)
         return
     }
     var provider by remember { mutableStateOf(settings.paidProvider) }
@@ -61,7 +67,6 @@ internal fun OnlineTranslateSettings(settings: Settings) {
                 "ただ、一人の話し声では1分あたり多くても1,500トークン（上限の約7.5%）なので、ふつうはここまで届きません。" +
                 "Google から上限に達したと返されたときは、その場でオンラインを止めます（設定により端末の翻訳に切り替え）。",
         )
-        SecretField(settings, ApiKeys.GEMINI_FREE, "Gemini の無料枠のキー（Google AI Studio で作れます）")
     } else {
         Choice("有料枠で使う API", OnlineProvider.entries.map { it.label to it }, provider) {
             provider = it; settings.paidProvider = it
@@ -69,10 +74,8 @@ internal fun OnlineTranslateSettings(settings: Settings) {
         Note("有料枠では、送った音が製品の改善に使われることはありません。料金は各社の管理画面が正本で、ここに出すのは料金表からの目安です。")
         if (provider == OnlineProvider.GEMINI) {
             Note("Gemini: 送った音1分あたり約$0.0053、訳の声1分あたり約$0.0315（両方で1分あたり約$0.037）。")
-            SecretField(settings, ApiKeys.GEMINI_PAID, "Gemini の有料枠のキー（請求先を設定したプロジェクトのキー）")
         } else {
             Note("OpenAI: 送った音1分あたり$0.034。訳す先の言語の声には黙ります。声の種類は選べず、話している人の声に似せます。")
-            SecretField(settings, ApiKeys.OPENAI, "OpenAI のキー")
             Toggle("原文の文字も受け取る（書き起こしに1分あたり$0.017が別にかかる）", settings.openAiSourceTranscript) {
                 settings.openAiSourceTranscript = it
             }
@@ -86,11 +89,26 @@ internal fun OnlineTranslateSettings(settings: Settings) {
     Toggle("オンラインが使えないときは端末の翻訳に切り替える（キーが違う・上限・繋がらないとき）", settings.onlineFallback) {
         settings.onlineFallback = it
     }
+    ApiKeyFields(settings)
     val d = settings.onlineToday()
     Note(
         "今日送った音: %.1f分、受け取った訳の声: %.1f分".format(d.inputSec / 60, d.outputSec / 60) +
             if (d.costUsd > 0) "（有料枠の目安 $%.3f）".format(d.costUsd) else "",
     )
+}
+
+/** API キーの欄（どの翻訳のしかたを選んでいても出す。オンラインに切り替える前に入れておけるように）。 */
+@Composable
+private fun ApiKeyFields(settings: Settings) {
+    Text(
+        "API キー（オンライン翻訳用）",
+        fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.padding(top = 10.dp),
+    )
+    Note("貼り付けると自動で保存します。保存したキーは画面に出さず、端末の鍵で暗号化して置きます。")
+    SecretField(settings, ApiKeys.GEMINI_FREE, "Gemini の無料枠のキー（Google AI Studio で作れます）")
+    SecretField(settings, ApiKeys.GEMINI_PAID, "Gemini の有料枠のキー（請求先を設定したプロジェクトのキー）")
+    SecretField(settings, ApiKeys.OPENAI, "OpenAI のキー")
 }
 
 /**
@@ -121,10 +139,12 @@ internal fun SecretField(settings: Settings, name: String, label: String) {
     }
     // 保存する前に画面を離れても（下へ流す・アプリを閉じる）、入れたキーは保存する
     DisposableEffect(Unit) { onDispose { save(text) } }
+    Text(label, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
     Text(
-        label + if (saved) "（保存済み）" else "（まだ入っていません）",
-        fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+        if (saved) "● 保存済み" else "○ まだ入っていません",
+        fontSize = 13.sp, fontWeight = if (saved) FontWeight.SemiBold else FontWeight.Normal,
+        color = if (saved) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(bottom = 2.dp),
     )
     OutlinedTextField(
         value = text,
@@ -142,7 +162,8 @@ internal fun SecretField(settings: Settings, name: String, label: String) {
             val pasted = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
             if (pasted.isBlank()) { noteIsError = true; note = "コピーした文字がありません" } else { text = pasted; save(pasted) }
         }) { Text("貼り付けて保存") }
-        TextButton(enabled = text.isNotBlank(), onClick = { lastSaved = ""; save(text) }) { Text("保存") }
+        Spacer(Modifier.width(8.dp))
+        OutlinedButton(enabled = text.isNotBlank(), onClick = { lastSaved = ""; save(text) }) { Text("保存") }
         if (saved) TextButton(onClick = {
             settings.setApiKey(name, null); saved = false; text = ""; lastSaved = ""; noteIsError = false; note = "消しました"
         }) { Text("消す") }

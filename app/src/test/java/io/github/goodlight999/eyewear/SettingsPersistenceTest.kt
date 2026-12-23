@@ -6,6 +6,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
@@ -84,6 +86,21 @@ class SettingsPersistenceTest {
         compose.mainClock.advanceTimeBy(100)
         compose.waitForIdle()
         assertEquals("sk-left-early", Settings(app, PlainVault(app)).apiKey(ApiKeys.OPENAI))
+    }
+
+    @Test fun keyFieldsAndTheSaveButtonShowEvenWithDeviceTranslation() {
+        // 端末の翻訳を選んでいるときも、キーの欄と「貼り付けて保存」は出る（1012 では隠れていた）
+        val s = Settings(app, PlainVault(app)).apply { translateEngine = TranslateEngine.DEVICE }
+        compose.setContent { io.github.goodlight999.eyewear.ui.OnlineTranslateSettings(s) }
+        assertEquals(3, compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().size)
+        assertEquals(3, compose.onAllNodesWithText("貼り付けて保存").fetchSemanticsNodes().size)
+        assertEquals(3, compose.onAllNodesWithText("○ まだ入っていません").fetchSemanticsNodes().size)
+    }
+
+    @Test fun savedStateIsShownClearly() {
+        val s = Settings(app, PlainVault(app)).apply { setApiKey(ApiKeys.GEMINI_FREE, "AIzaShown123") }
+        compose.setContent { SecretField(s, ApiKeys.GEMINI_FREE, "キー") }
+        compose.onNodeWithText("● 保存済み").assertExists()
     }
 
     @Test fun exportAndImportBringEverythingBack() {

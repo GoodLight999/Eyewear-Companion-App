@@ -582,7 +582,8 @@ internal fun <T> Choice(label: String, options: List<Pair<String, T>>, initial: 
         // 選んだ値は幅の半分までにして折り返す（長い値で項目名が1文字幅に潰れないように）
         Column(Modifier.weight(1f, fill = false), horizontalAlignment = Alignment.End) {
             TextButton(onClick = { open = true }) {
-                Text(options.firstOrNull { it.second == current }?.first ?: "—", textAlign = TextAlign.End)
+                // 押すと選べることが分かるよう、下向きの印をつける
+                Text((options.firstOrNull { it.second == current }?.first ?: "—") + " ▾", textAlign = TextAlign.End)
             }
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 for ((name, value) in options) {
