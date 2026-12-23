@@ -296,6 +296,51 @@ class OnlineTranslatorTest {
     }
 
     @Test
+    fun replayFromAReadyLinkIsDroppedIfNobodySpeaksForAWhile() {
+        // 受け付け済みの接続が話し声の途中で切れ、2分黙ってから短く話す。2分前の音はまとめて送らない
+        val r = Rig()
+        r.run(500, speech = true)
+        r.links[0].onEvent(LiveEvent.Ready)
+        r.run(1_000, speech = true)
+        r.links[0].onEvent(LiveEvent.Failed(FailKind.NETWORK, "down"))
+        r.run(120_000, speech = false)
+        r.run(320, speech = true)
+        r.run(2_000, speech = false)
+        assertEquals(2, r.links.size)
+        assertTrue(r.links[1].audioMs <= 3_000, "${r.links[1].audioMs}")
+    }
+
+    @Test
+    fun replayFromAReadyLinkIsSentIfSpeechResumesRightAway() {
+        val r = Rig()
+        r.run(500, speech = true)
+        r.links[0].onEvent(LiveEvent.Ready)
+        r.run(1_000, speech = true)
+        r.links[0].onEvent(LiveEvent.Failed(FailKind.NETWORK, "down"))
+        r.run(1_100, speech = false)
+        r.run(320, speech = true)
+        r.run(2_000, speech = false)
+        assertEquals(2, r.links.size)
+        assertTrue(r.links[1].audioMs >= 2_500, "${r.links[1].audioMs}")
+    }
+
+    @Test
+    fun speechSurvivesThreeSlowHandshakeFailuresInARow() {
+        val r = Rig()
+        r.run(1_000, speech = true)
+        r.run(19_000, speech = false)
+        for (wait in listOf(1_100, 2_100)) {
+            r.links.last().onEvent(LiveEvent.Failed(FailKind.NETWORK, "timeout"))
+            r.run(wait, speech = false)
+            r.run(19_000, speech = false)
+        }
+        r.links.last().onEvent(LiveEvent.Failed(FailKind.NETWORK, "timeout"))
+        r.run(4_200, speech = false)
+        assertEquals(4, r.links.size)
+        assertTrue(r.links[3].audioMs in 1_000.0..2_600.0, "${r.links[3].audioMs}")
+    }
+
+    @Test
     fun aGoAwayDuringTheTailEndsSpeechOnTheOldLink() {
         val r = Rig()
         r.run(1_000, speech = true)

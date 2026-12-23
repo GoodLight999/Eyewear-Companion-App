@@ -133,7 +133,8 @@ internal fun SecretField(settings: Settings, name: String, label: String) {
     fun save(value: String, explicit: Boolean = false) {
         if (value.isBlank() || value == lastSaved) return
         // 保存済みのキーを置き換えるときは、キーに見えないもの（うっかり打った1文字など）で消さない
-        if (replacing && !looksLikeKey(value.trim())) {
+        val continuing = lastSaved.isNotEmpty() && value.length > lastSaved.length && value.startsWith(lastSaved)
+        if ((replacing || (lastSaved.isNotEmpty() && !continuing)) && !looksLikeKey(value.trim())) {
             rejected = true; noteIsError = true; note = "キーに見えないので、保存済みのキーはそのままです"
             return
         }
@@ -146,21 +147,26 @@ internal fun SecretField(settings: Settings, name: String, label: String) {
             if (explicit) replacing = true
         }
     }
+    /**
+     * 自動で保存してよいか。この画面で一度保存したあとは、続きを打っているとき（保存した文字の後ろに足しているとき）だけ。
+     * 後ろ消しや入れ替えで、保存したキーが欠けたまま上書きされないように。
+     */
+    fun autoOk(value: String) = !replacing && (lastSaved.isEmpty() || (value.length > lastSaved.length && value.startsWith(lastSaved)))
     // 手を止めて0.8秒たったら保存する
     LaunchedEffect(text) {
-        if (replacing || text.isBlank() || text == lastSaved) return@LaunchedEffect
+        if (!autoOk(text) || text.isBlank() || text == lastSaved) return@LaunchedEffect
         delay(AUTO_SAVE_MS)
         save(text)
     }
     // 保存する前に画面を離れても（下へ流す・アプリを閉じる）、入れたキーは保存する
-    DisposableEffect(Unit) { onDispose { if (!replacing) save(text) } }
+    DisposableEffect(Unit) { onDispose { if (autoOk(text)) save(text) } }
     Text(label, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
     val typing = text.isNotBlank() && text != lastSaved
     val shownSaved = saved && !typing
     Text(
         when {
             typing && rejected -> "× いまの入力は保存していません（${if (saved) "前のキーが保存済み" else "キーはまだ入っていません"}）"
-            typing && replacing -> "○ 入れ直したキーは、まだ保存していません。「保存」を押してください（前のキーは保存済み）"
+            typing && !autoOk(text) -> "○ 入れ直したキーは、まだ保存していません。「保存」を押してください（前のキーは保存済み）"
             typing -> "○ 入力中（手を止めると保存します）"
             saved -> "● 保存済み"
             else -> "○ まだ入っていません"

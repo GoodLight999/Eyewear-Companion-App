@@ -67,6 +67,8 @@ class OnlineTranslator(
     private var state = State.IDLE
     private var link: LiveLink? = null
     private var lastSpeechAt = 0L
+    /** 黙ったまま、送り直すために繋いだ時刻。 */
+    private var replayedAt = 0L
     private var failures = 0
     private var stopped = false
     private var shuttingDown = false
@@ -105,9 +107,10 @@ class OnlineTranslator(
             // 直近 preRollMs ぶんだけ残す。繋ぎ直しを待っているあいだは、待つあいだの話し声も落とさないよう長めに残す
             // 繋いだばかりでまだ受け付けられていない（Ready 前の）接続に送った分も、届いたとは限らないので長めに残す
             // 最初の接続でも、受け付けられる前に話し声を送ったなら同じように長めに残す（その接続が受け付けられずに切れても送り直せるように）
-            // 送り直す音が残っているあいだも同じ
+            // 送り直す音が残っているあいだも同じ（受け付け済みの接続が切れたときの送り直しは、すぐ話し直したときだけ使う）
             val waiting = (link == null && (now < retryAt || spokeWhileWaiting)) ||
-                (link != null && readyAt == 0L && sentSpeech) || ring.any { it.replay && !it.sent }
+                (link != null && readyAt == 0L && sentSpeech) ||
+                ring.any { it.replay && !it.sent && now - it.at <= params.preRollMs + params.tailMs }
             if (!waiting) {
                 trimFront(params.preRollMs.toDouble())
             } else if (ringMs > WAIT_RING_MS) {
@@ -116,7 +119,8 @@ class OnlineTranslator(
                 trimFront(MAX_RING_MS.toDouble())
             }
             if (speech || (spokeWhileWaiting && link == null && now >= retryAt)) {
-                if (speech) lastSpeechAt = now
+                // 黙ったまま送り直しで繋いだときは、そこから黙っている時間を数える（受け付けを待つ前に閉じないように）
+                if (speech) lastSpeechAt = now else replayedAt = now
                 if (link == null) {
                     // 失敗のあとは少し待ってから繋ぎ直す（待つあいだの音は溜めに残し、繋いだら送る）
                     if (now < retryAt) { spokeWhileWaiting = true; return }
@@ -140,7 +144,7 @@ class OnlineTranslator(
                         sendUnsent()
                     }
                 }
-                State.HOLDING -> if (now - lastSpeechAt >= params.idleCloseMs) {
+                State.HOLDING -> if (now - maxOf(lastSpeechAt, replayedAt) >= params.idleCloseMs) {
                     closeIdle(now)
                     state = State.IDLE
                 }

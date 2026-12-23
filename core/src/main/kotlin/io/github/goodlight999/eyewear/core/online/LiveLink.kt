@@ -142,8 +142,8 @@ class WebSocketLink(
             if (ready) { ws.send(msg); return }
             pending.addLast(msg)
             pendingAudioBytes += audioBytes
-            // 繋がるまでにためるのは、送り直す溜めの上限＋10秒まで（古いものから捨てる）
-            val limit = protocol.inputRate * 2L * (OnlineTranslator.MAX_RING_MS / 1000 + 10)
+            // 繋がるまでにためるのは、送り直す溜めの上限＋受け付けを待つ最長の時間まで（古いものから捨てる）
+            val limit = protocol.inputRate * 2L * (OnlineTranslator.MAX_RING_MS / 1000 + 25)
             while (pendingAudioBytes > limit && pending.size > 1) {
                 val dropped = pending.removeFirst()
                 pendingAudioBytes -= dropped.length * 3L / 4

@@ -13,6 +13,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import io.github.goodlight999.eyewear.core.SettingsBackup
 import io.github.goodlight999.eyewear.online.KeyVault
@@ -181,6 +182,21 @@ class SettingsPersistenceTest {
         compose.onNodeWithText("保存").performClick()
         compose.waitForIdle()
         assertEquals("AIzaGoodKey1234567890", Settings(app, PlainVault(app)).apiKey(ApiKeys.GEMINI_FREE))
+    }
+
+    @Test fun aBackspaceAfterAnAutoSaveDoesNotCutTheKey() {
+        val s = Settings(app, PlainVault(app))
+        var shown by mutableStateOf(true)
+        compose.mainClock.autoAdvance = false
+        compose.setContent { if (shown) SecretField(s, ApiKeys.GEMINI_FREE, "キー") }
+        compose.onNode(hasSetTextAction()).performTextInput("AIzaWholeKey1234567890")
+        compose.mainClock.advanceTimeBy(AUTO_SAVE_MS * 2)
+        compose.onNode(hasSetTextAction()).performTextReplacement("AIzaWholeKey123456789")
+        compose.mainClock.advanceTimeBy(AUTO_SAVE_MS * 2)
+        shown = false
+        compose.mainClock.advanceTimeBy(100)
+        compose.waitForIdle()
+        assertEquals("AIzaWholeKey1234567890", Settings(app, PlainVault(app)).apiKey(ApiKeys.GEMINI_FREE))
     }
 
     @Test fun saveReplacesASavedKey() {
