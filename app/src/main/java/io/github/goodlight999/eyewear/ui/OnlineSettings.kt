@@ -1,19 +1,26 @@
 package io.github.goodlight999.eyewear.ui
 
+import android.content.ClipboardManager
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -22,6 +29,7 @@ import io.github.goodlight999.eyewear.ApiKeys
 import io.github.goodlight999.eyewear.Settings
 import io.github.goodlight999.eyewear.TranslateEngine
 import io.github.goodlight999.eyewear.core.online.OnlineProvider
+import kotlinx.coroutines.delay
 
 @Composable
 private fun Note(text: String) {
@@ -85,12 +93,34 @@ internal fun OnlineTranslateSettings(settings: Settings) {
     )
 }
 
-/** API キーの入力欄。保存した値は表示せず、保存済みかどうかだけを出す。 */
+/**
+ * API キーの入力欄。貼り付けたり打ったりして手を止めると自動で保存する（「保存」を押しても、キーボードの完了でも、画面を離れても保存）。
+ * 保存した値は画面に出さず、保存済みかどうかだけを出す。
+ */
 @Composable
 internal fun SecretField(settings: Settings, name: String, label: String) {
+    val context = LocalContext.current
     var saved by remember { mutableStateOf(settings.hasApiKey(name)) }
     var text by remember { mutableStateOf("") }
-    var note by remember { mutableStateOf<Settings.KeySave?>(null) }
+    /** 最後に保存した入力（同じものを何度も保存しない）。 */
+    var lastSaved by remember { mutableStateOf("") }
+    var note by remember { mutableStateOf<String?>(null) }
+    var noteIsError by remember { mutableStateOf(false) }
+    fun save(value: String) {
+        if (value.isBlank() || value == lastSaved) return
+        val r = settings.setApiKey(name, value)
+        noteIsError = !r.saved
+        note = r.message ?: if (r.saved) "保存しました。アプリを閉じても残ります" else null
+        if (r.saved) { saved = true; lastSaved = value }
+    }
+    // 手を止めて0.8秒たったら保存する
+    LaunchedEffect(text) {
+        if (text.isBlank() || text == lastSaved) return@LaunchedEffect
+        delay(AUTO_SAVE_MS)
+        save(text)
+    }
+    // 保存する前に画面を離れても（下へ流す・アプリを閉じる）、入れたキーは保存する
+    DisposableEffect(Unit) { onDispose { save(text) } }
     Text(
         label + if (saved) "（保存済み）" else "（まだ入っていません）",
         fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -98,25 +128,29 @@ internal fun SecretField(settings: Settings, name: String, label: String) {
     )
     OutlinedTextField(
         value = text,
-        onValueChange = { text = it },
+        onValueChange = { text = it; note = null },
         singleLine = true,
         visualTransformation = PasswordVisualTransformation(),
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-        placeholder = { Text(if (saved) "入れ直すときだけ貼り付け" else "ここに貼り付け") },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { save(text) }),
+        placeholder = { Text(if (saved) "入れ直すときだけ貼り付け" else "貼り付けると自動で保存します") },
         modifier = Modifier.fillMaxWidth(),
     )
     Row {
-        TextButton(enabled = text.isNotBlank(), onClick = {
-            val r = settings.setApiKey(name, text)
-            note = r
-            if (r.saved) {
-                text = ""
-                saved = true
-            }
-        }) { Text("保存") }
-        if (saved) TextButton(onClick = { settings.setApiKey(name, null); saved = false; note = null }) { Text("消す") }
+        Button(onClick = {
+            val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip
+            val pasted = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+            if (pasted.isBlank()) { noteIsError = true; note = "コピーした文字がありません" } else { text = pasted; save(pasted) }
+        }) { Text("貼り付けて保存") }
+        TextButton(enabled = text.isNotBlank(), onClick = { lastSaved = ""; save(text) }) { Text("保存") }
+        if (saved) TextButton(onClick = {
+            settings.setApiKey(name, null); saved = false; text = ""; lastSaved = ""; noteIsError = false; note = "消しました"
+        }) { Text("消す") }
     }
-    note?.message?.let {
-        Text(it, fontSize = 12.sp, color = if (note?.saved == true) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
+    note?.let {
+        Text(it, fontSize = 12.sp, color = if (noteIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
+
+/** キーを打つ手が止まってから保存するまでのミリ秒。 */
+internal const val AUTO_SAVE_MS = 800L

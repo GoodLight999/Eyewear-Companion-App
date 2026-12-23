@@ -344,6 +344,9 @@ private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
             }
         }
 
+        item { Section("設定の書き出し・読み込み") }
+        item { BackupSettings(settings) }
+
         item { Section("準備") }
         item {
             val auto = automationEnabled(context).also { tick }

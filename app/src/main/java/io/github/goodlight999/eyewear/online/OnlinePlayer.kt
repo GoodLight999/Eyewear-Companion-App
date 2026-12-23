@@ -48,6 +48,9 @@ class OnlinePlayer(
             .setTransferMode(AudioTrack.MODE_STREAM)
             .setBufferSizeInBytes(maxOf(minBuf, sampleRate)) // 約0.5秒
             .build()
+        // 既定では、溜め（約0.5秒）が満ちるまで鳴り始めない。訳の声は届いたらすぐ鳴らしたいので、約40ミリ秒で鳴り始める
+        runCatching { track.setStartThresholdInFrames(START_FRAMES) }
+            .onFailure { Log.w(TAG, "鳴り始めの量を変えられませんでした", it) }
         if (speed != 1f) {
             // 速さだけ変え、声の高さは変えない
             runCatching { track.playbackParams = PlaybackParams().setSpeed(speed).setPitch(1f) }
@@ -110,5 +113,7 @@ class OnlinePlayer(
 
     companion object {
         private const val TAG = "OnlinePlayer"
+        /** 鳴り始めに必要な量（24kHz で約40ミリ秒）。 */
+        private const val START_FRAMES = 960
     }
 }

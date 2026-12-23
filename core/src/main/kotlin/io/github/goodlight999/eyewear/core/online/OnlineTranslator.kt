@@ -11,8 +11,11 @@ import java.util.concurrent.TimeUnit
 data class GateParams(
     /** 話し始めに気づく前の音も送る長さ（話し始めを切らない）。 */
     val preRollMs: Int = 1500,
-    /** 話し終わってからも送り続ける長さ（文の終わりまで訳させる）。 */
-    val tailMs: Int = 2000,
+    /**
+     * 話し終わってからも送り続ける長さ。そのあと話し終わりを知らせ、向こうに残りの訳をすぐ出させる。
+     * 端末の VAD が「話し声でない」と判定するまでに約0.5秒かかるので、実際の話し終わりからは約1.5秒後に知らせる。
+     */
+    val tailMs: Int = 1000,
     /** 話し声がこの長さ続かなければ接続を閉じる（Gemini は何も送らないと120秒で切る）。 */
     val idleCloseMs: Long = 60_000,
     /** 続けて繋がらなかったらあきらめる回数（繋ぎ直す前に 1, 2, 4, 8 秒と待つので、あきらめるまで約15秒）。 */
@@ -60,6 +63,11 @@ class OnlineTranslator(
     private var retryAt = 0L
     /** 繋ぎ直しを待つあいだに話し声があった（待ち終えたら、黙っていても繋いで送る）。 */
     private var spokeWhileWaiting = false
+    /** 先に繋いでおいた（[warmUp]）接続を、まだ話し声に使っていない。 */
+    private var warm = false
+    private var warmAt = 0L
+    /** いまの接続に話し声を送った。 */
+    private var sentSpeech = false
     private val ring = ArrayDeque<Frame>()
     private var ringMs = 0.0
     private val upsampler = if (protocol.inputRate == 24_000) Upsampler16to24() else null
@@ -100,6 +108,8 @@ class OnlineTranslator(
                     link = openLinkSafely() ?: return
                     chunker.reset()
                 }
+                warm = false
+                sentSpeech = true
                 state = State.STREAMING
                 sendUnsent()
             } else when (state) {
@@ -115,8 +125,26 @@ class OnlineTranslator(
                     link?.close(); link = null
                     state = State.IDLE
                 }
-                State.IDLE -> {}
+                // 先に繋いでおいた接続も、話し声がないまま idleCloseMs たったら閉じる（音は送っていない）
+                State.IDLE -> if (link != null && warm && now - warmAt >= params.idleCloseMs) {
+                    link?.close(); link = null
+                    warm = false
+                }
             }
+        }
+    }
+
+    /**
+     * 翻訳を始めたときに、先に繋いでおく（音は送らない）。最初の一言で、繋いで設定を受け付けてもらうのを待たずに済む。
+     * 話し声がないまま [GateParams.idleCloseMs] たてば閉じる。失敗しても、次に話し始めたときに繋ぎ直す。
+     */
+    fun warmUp() {
+        synchronized(lock) {
+            if (stopped || link != null) return
+            link = openLinkSafely() ?: return
+            chunker.reset()
+            warm = true
+            warmAt = clock()
         }
     }
 
@@ -171,6 +199,7 @@ class OnlineTranslator(
         var self: LiveLink? = null
         val l = factory.open { e -> onLinkEvent({ self }, e) }
         self = l
+        sentSpeech = false
         return l
     }
 
@@ -215,7 +244,7 @@ class OnlineTranslator(
                     val now = clock()
                     // 受け付けられる前に切れた接続に送った話し声は届いていない。それが溜めに残っていれば、
                     // 次に繋いだとき黙っていても送り直す（受け付け済みの接続の話し声は届いているので、黙っているなら送り直さない）
-                    if (readyAt == 0L && now - lastSpeechAt <= ringMs) spokeWhileWaiting = true
+                    if (readyAt == 0L && sentSpeech && now - lastSpeechAt <= ringMs) spokeWhileWaiting = true
                     // 繋がってしばらく安定していたなら、それまでの失敗は数えない
                     if (readyAt != 0L && now - readyAt >= params.stableMs) failures = 0
                     readyAt = 0L

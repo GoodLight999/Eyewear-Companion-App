@@ -6,9 +6,12 @@ import io.github.goodlight999.eyewear.core.AgentRouter
 import io.github.goodlight999.eyewear.core.AgentTarget
 import io.github.goodlight999.eyewear.core.EyewearProfile
 import io.github.goodlight999.eyewear.core.PlamoPrompt
+import io.github.goodlight999.eyewear.core.SettingsBackup
 import io.github.goodlight999.eyewear.core.online.OnlineProvider
+import io.github.goodlight999.eyewear.online.KeyVault
 import io.github.goodlight999.eyewear.online.SecretStore
 import java.time.LocalDate
+import java.time.LocalDateTime
 
 /** 声を拾うマイク。GLASSES はメガネのマイク（Bluetooth の通話用経路を一時的に開く）。 */
 enum class MicSource(val label: String) { PHONE("スマホのマイク"), GLASSES("メガネのマイク") }
@@ -59,9 +62,8 @@ enum class TranslateEngine(val label: String) {
     ONLINE_PAID("オンライン・有料枠"),
 }
 
-class Settings(context: Context) {
+class Settings(context: Context, private val secrets: KeyVault = SecretStore(context)) {
     private val p: SharedPreferences = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
-    private val secrets = SecretStore(context)
 
     var sourceLang: String
         get() = p.getString("sourceLang", "en")!!
@@ -316,6 +318,59 @@ class Settings(context: Context) {
         get() = p.getInt("segmentSilenceMs", 500)
         set(v) = p.edit().putInt("segmentSilenceMs", v).apply()
 
+    // ---------- 書き出しと読み込み ----------
+
+    /**
+     * 設定を JSON にする。[includeKeys] なら API キーも平文で入れる（ファイルを持っている人は誰でも使える）。
+     * 今日の利用量の記録は設定ではないので入れない。
+     */
+    fun exportBackup(includeKeys: Boolean): String {
+        val keys = if (includeKeys) ApiKeys.ALL.mapNotNull { n -> secrets.get(n)?.let { n to it } }.toMap() else null
+        return SettingsBackup.encode(p.all.filterKeys { it !in NOT_EXPORTED }, keys, LocalDateTime.now().withNano(0).toString())
+    }
+
+    /** 読み込みの結果。 */
+    data class ImportResult(val settings: Int, val keysSaved: Int, val keysFailed: Int, val skipped: Int)
+
+    /**
+     * [exportBackup] で書いた JSON を読み込む。ファイルにある設定だけを上書きし、ファイルにない設定はそのまま残す。
+     * キーは、このアプリが使う名前のものだけを端末の鍵で暗号化して保存する。
+     * @throws SettingsBackup.BadFile このアプリの設定ファイルでないとき（何も変えない）
+     */
+    fun importBackup(text: String): ImportResult {
+        val parsed = SettingsBackup.decode(text)
+        val e = p.edit()
+        var n = 0
+        for ((name, v) in parsed.settings) {
+            if (name in NOT_EXPORTED) continue
+            when (v) {
+                is String -> e.putString(name, v)
+                is Boolean -> e.putBoolean(name, v)
+                is Int -> e.putInt(name, v)
+                is Long -> e.putLong(name, v)
+                is Float -> e.putFloat(name, v)
+                is Set<*> -> e.putStringSet(name, v.filterIsInstance<String>().toSet())
+                else -> continue
+            }
+            n++
+        }
+        e.commit()
+        var saved = 0
+        var failed = 0
+        for ((name, key) in parsed.keys) {
+            if (name !in ApiKeys.ALL) { failed++; continue }
+            if (setApiKey(name, key).saved) saved++ else failed++
+        }
+        return ImportResult(n, saved, failed, parsed.skipped)
+    }
+
+    /** 読み込んだあと画面を描き直すので、その知らせを一度だけ渡すための置き場。 */
+    var lastImportNote: String?
+        get() = p.getString("lastImportNote", null)
+        set(v) { p.edit().putString("lastImportNote", v).commit() }
+
+    fun takeImportNote(): String? = lastImportNote?.also { lastImportNote = null }
+
     fun glossaryEntries(): List<PlamoPrompt.GlossaryEntry> =
         glossary.lines().mapNotNull { line ->
             val parts = line.split("=>")
@@ -324,9 +379,13 @@ class Settings(context: Context) {
         }
 }
 
+/** 書き出さない記録（設定ではない）。 */
+private val NOT_EXPORTED = setOf("onlineDay", "onlineInputSec", "onlineOutputSec", "onlineCostUsd", "lastImportNote")
+
 /** API キーの保存名。 */
 object ApiKeys {
     const val GEMINI_FREE = "geminiFreeKey"
     const val GEMINI_PAID = "geminiPaidKey"
     const val OPENAI = "openAiKey"
+    val ALL = listOf(GEMINI_FREE, GEMINI_PAID, OPENAI)
 }

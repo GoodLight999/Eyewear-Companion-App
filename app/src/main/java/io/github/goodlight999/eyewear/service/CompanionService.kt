@@ -476,6 +476,8 @@ class CompanionService : LifecycleService() {
                     plan.params,
                     OnlineUsage(),
                 )
+                // 最初の一言で繋ぐのを待たないよう、先に繋いでおく（音は話し始めるまで送らない）
+                t.warmUp()
                 var lastSaved = 0.0 to 0.0
                 var lastCheck = android.os.SystemClock.elapsedRealtime()
                 fun saveUsage() {

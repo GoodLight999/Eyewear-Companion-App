@@ -51,6 +51,44 @@ class OnlineTranslatorTest {
     }
 
     @Test
+    fun warmUpConnectsWithoutSendingAndClosesWhenNobodySpeaks() {
+        val r = Rig()
+        r.t.warmUp()
+        assertEquals(1, r.links.size)
+        r.links[0].onEvent(LiveEvent.Ready)
+        r.run(30_000, speech = false)
+        // 先に繋いだだけで、黙っているあいだは何も送らない
+        assertEquals(0, r.links[0].audio.size)
+        assertTrue(!r.links[0].closed)
+        // 話し始めたら、同じ接続で送る（繋ぎ直さない）
+        r.run(500, speech = true)
+        assertEquals(1, r.links.size)
+        assertTrue(r.links[0].audioMs >= 1_500, "${r.links[0].audioMs}")
+    }
+
+    @Test
+    fun aWarmLinkNobodyUsesIsClosedAfterTheIdleTime() {
+        val r = Rig()
+        r.t.warmUp()
+        r.links[0].onEvent(LiveEvent.Ready)
+        r.run(61_000, speech = false)
+        assertTrue(r.links[0].closed)
+        assertEquals(0, r.links[0].audio.size)
+        assertEquals(1, r.links.size)
+    }
+
+    @Test
+    fun aWarmLinkThatFailsDoesNotReconnectWhileSilent() {
+        val r = Rig()
+        r.t.warmUp()
+        r.links[0].onEvent(LiveEvent.Failed(FailKind.NETWORK, "down"))
+        r.run(20_000, speech = false)
+        assertEquals(1, r.links.size)
+        r.run(500, speech = true)
+        assertEquals(2, r.links.size)
+    }
+
+    @Test
     fun speechSendsPreRollThenTailThenStops() {
         val r = Rig()
         r.run(3_000, speech = false)
@@ -59,12 +97,12 @@ class OnlineTranslatorTest {
         val l = r.links[0]
         // 話し始めの前の約1.5秒と、話し声の1秒が届いている（100ミリ秒ずつに区切るので端数は残る）
         assertTrue(l.audioMs in 2_300.0..2_600.0, "${l.audioMs}")
-        r.run(1_920, speech = false)
+        r.run(960, speech = false)
         assertEquals(0, l.ends)
         r.run(200, speech = false)
         assertEquals(1, l.ends)
         val sent = l.audioMs
-        // 話し終わりの2秒を送ったら止まる
+        // 話し終わりの1秒を送ったら止まる
         r.run(5_000, speech = false)
         assertEquals(sent, l.audioMs)
         assertTrue(!l.closed)

@@ -10,18 +10,25 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+/** API キーの置き場。試験では暗号化しない置き場に差し替える。 */
+interface KeyVault {
+    fun get(name: String): String?
+    override fun has(name: String): Boolean = get(name) != null
+    fun put(name: String, value: String?): SecretStore.PutResult
+}
+
 /**
  * API キーを端末の鍵（Android Keystore）で暗号化して保存する。
  * 暗号化の鍵は端末の外に出せないので、保存した文字列だけを持ち出しても読めない。
  * アプリのバックアップは切ってある（allowBackup=false）。
  */
-class SecretStore(context: Context) {
+class SecretStore(context: Context) : KeyVault {
     private val p = context.getSharedPreferences("secrets", Context.MODE_PRIVATE)
 
     /** 保存してあり、しかも読めるか（端末の鍵が失われると、保存した文字列があっても読めない）。 */
-    fun has(name: String): Boolean = get(name) != null
+    override fun has(name: String): Boolean = get(name) != null
 
-    fun get(name: String): String? {
+    override fun get(name: String): String? {
         val stored = p.getString(name, null) ?: return null
         return runCatching {
             val raw = Base64.decode(stored, Base64.NO_WRAP)
@@ -40,7 +47,7 @@ class SecretStore(context: Context) {
      * それでもだめで、しかも保存済みのほかのキーもどれも読めない（鍵が本当に壊れている）ときだけ、鍵を作り直して保存し、
      * 読めなくなった古いキーを消して [PutResult.KEY_RESET] を返す。ほかのキーが読めるうちは鍵を消さない。
      */
-    fun put(name: String, value: String?): PutResult {
+    override fun put(name: String, value: String?): PutResult {
         if (value.isNullOrBlank()) {
             p.edit().remove(name).apply()
             return PutResult.OK
