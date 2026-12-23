@@ -164,7 +164,7 @@ Android SDK と NDK があれば `./gradlew :app:assembleDebug`。sherpa-onnx �
 
 管理者は一度だけ [Actions secrets](../../settings/secrets/actions/new) に EYEWEAR_SIGNING を登録します。値には同名のバックアップファイルの全文（1行目がパスワード、2行目が PKCS12 の Base64）を貼り付けます。バックアップには秘密鍵が含まれます。パスワード管理アプリなどで保管し、Git には登録しないでください。
 
-main の push または手動実行で署名します。秘密情報の欠落、証明書の不一致、署名検証の失敗時は配布を中止します。PR では単体テストと Lint だけを実施します（APK は作りません）。デバッグ版は別アプリです。
+main の push または手動実行で署名します（main 以外の枝で手動実行したときは、取り込む前の暫定版として eyewear-companion-apk-provisional の名前で置きます）。秘密情報の欠落、証明書の不一致、署名検証の失敗時は配布を中止します。PR では単体テストと Lint だけを実施します（APK は作りません）。デバッグ版は別アプリです。
 
 ## ライセンスについて
 
