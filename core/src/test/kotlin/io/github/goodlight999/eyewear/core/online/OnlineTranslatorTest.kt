@@ -152,6 +152,22 @@ class OnlineTranslatorTest {
     }
 
     @Test
+    fun speechIsKeptWhenTheRetryAlsoFailsBeforeReady() {
+        val r = Rig()
+        r.run(300, speech = true)
+        r.links[0].onEvent(LiveEvent.Failed(FailKind.NETWORK, "down"))
+        r.run(640, speech = true) // 待つあいだに話す
+        r.run(1_000, speech = false)
+        assertEquals(2, r.links.size)
+        // 繋ぎ直した接続も受け付けられる前に切れ、そのあいだは黙っている
+        r.links[1].onEvent(LiveEvent.Failed(FailKind.NETWORK, "down"))
+        r.run(2_500, speech = false)
+        // 3本目にも、待つあいだの話し声が届く（直前の1.5秒の無音だけにならない）
+        assertEquals(3, r.links.size)
+        assertTrue(r.links[2].audioMs >= 2_500, "${r.links[2].audioMs}")
+    }
+
+    @Test
     fun aStableConnectionThatClosesCleanlyResetsTheCount() {
         val r = Rig()
         repeat(8) {
@@ -161,7 +177,8 @@ class OnlineTranslatorTest {
             r.run(300, speech = true)
             r.links.last().onEvent(LiveEvent.Ready)
             r.run(11_000, speech = true)
-            r.links.last().onEvent(LiveEvent.Closed)
+            // 本番で「安定した接続がきれいに終わる」のは、向こうの無通信切断（IdleClosed）
+            r.links.last().onEvent(LiveEvent.IdleClosed)
             r.run(1_000, speech = false)
         }
         r.settle()

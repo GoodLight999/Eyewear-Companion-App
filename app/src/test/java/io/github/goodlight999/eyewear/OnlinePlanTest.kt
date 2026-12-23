@@ -48,8 +48,9 @@ class OnlinePlanTest {
 
     @Test fun keysWithFullWidthCharactersAreRejected() {
         val s = Settings(app)
-        val err = s.setApiKey(ApiKeys.GEMINI_FREE, "ＡＢＣ123")
-        assertTrue(err!!.contains("使えない文字"))
+        val r = s.setApiKey(ApiKeys.GEMINI_FREE, "ＡＢＣ123")
+        assertTrue(!r.saved)
+        assertTrue(r.message!!.contains("使えない文字"))
         assertTrue(!s.hasApiKey(ApiKeys.GEMINI_FREE))
     }
 

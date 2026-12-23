@@ -121,6 +121,8 @@ class CompanionService : LifecycleService() {
     private val modelLock = Mutex()
     /** 端末の翻訳（書き起こしと翻訳のモデルを使う）が動いているあいだ true。オンライン翻訳のあいだは false。 */
     @Volatile private var deviceTranslating = false
+    /** 動いている（止められて後片付け中のものも含む）エージェントの仕事の数。書き起こしのモデルを使い回すことがある。 */
+    private val agentActive = java.util.concurrent.atomic.AtomicInteger(0)
 
     override fun onCreate() {
         super.onCreate()
@@ -570,10 +572,15 @@ class CompanionService : LifecycleService() {
         translateUnloadJob = scope.launch {
             last?.join()
             // 翻訳の仕事の鍵（sessionLock）は取らない。オンライン翻訳はその鍵を持ったまま動くが、端末のモデルは使わないので外してよい。
-            // 端末の翻訳が使っている最中（deviceTranslating）と、エージェントが動いているときは外さない。
-            // そのあとで始まる端末の翻訳やエージェントは、モデルの鍵（modelLock）を待ってから読み込み直す
+            // 端末の翻訳やエージェント（止められて後片付け中のものも含む）がモデルを使っているあいだは、終わるまで待つ（最長1分）。
+            // そのあとで始まる端末の翻訳やエージェントは、モデルの鍵（modelLock）を待ってから読み込み直す。
+            // 終了するときは onDestroy でまとめて解放するので、ここでは外さない
+            var waited = 0
+            while ((deviceTranslating || agentActive.get() > 0) && waited < 120) { delay(500); waited++ }
             modelLock.withLock {
-                val idle = withContext(Dispatchers.Main) { !deviceTranslating && agentJob == null }
+                val idle = withContext(Dispatchers.Main) {
+                    !tearingDown && !deviceTranslating && agentActive.get() == 0 && agentJob == null
+                }
                 if (!idle) return@withLock
                 val had = translateAsr != null || translator != null
                 translateAsr?.release(); translateAsr = null; translateAsrId = null
@@ -679,6 +686,7 @@ class CompanionService : LifecycleService() {
         speaker.stop()
         AppState.setMode(if (text == null) Mode.AGENT_LISTENING else Mode.AGENT_WAITING)
         val job = scope.launch(Dispatchers.IO) {
+            agentActive.incrementAndGet()
             try {
                 if (text == null) listenAndDispatch(fromHeadset) else sessionLock.withLock {
                     currentCoroutineContext().ensureActive()
@@ -691,6 +699,8 @@ class CompanionService : LifecycleService() {
                 throw e
             } catch (e: Exception) {
                 AppState.add("エージェント失敗", e.message ?: "依頼を処理できませんでした")
+            } finally {
+                agentActive.decrementAndGet()
             }
         }
         agentJob = job

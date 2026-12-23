@@ -267,18 +267,23 @@ class Settings(context: Context) {
     fun apiKey(name: String): String? = secrets.get(name)
     fun hasApiKey(name: String): Boolean = secrets.has(name)
     /**
-     * キーを保存する。うまくいかなければ理由を返す。
+     * キーを保存する。
      * 貼り付けで混じりやすい空白や見えない文字は取り除き、それ以外の半角英数記号でない文字が残るものははねる
      * （通信のヘッダーに入れられず、エラーの文面にキーが出てしまうため）。
      */
-    fun setApiKey(name: String, value: String?): String? {
-        if (value.isNullOrBlank()) { secrets.put(name, null); return null }
+    /** キーを保存した結果。[saved] が false なら保存していない。[message] は画面に出す知らせ（なければ null）。 */
+    data class KeySave(val saved: Boolean, val message: String? = null)
+
+    fun setApiKey(name: String, value: String?): KeySave {
+        if (value.isNullOrBlank()) { secrets.put(name, null); return KeySave(false) }
         val cleaned = value.filterNot { it.isWhitespace() || Character.getType(it) == Character.FORMAT.toInt() }
-        if (cleaned.isEmpty() || cleaned.any { it.code !in 0x21..0x7e }) return "キーに使えない文字（全角文字など）が入っています。貼り付け直してください"
+        if (cleaned.isEmpty() || cleaned.any { it.code !in 0x21..0x7e }) {
+            return KeySave(false, "キーに使えない文字（全角文字など）が入っています。貼り付け直してください")
+        }
         return when (secrets.put(name, cleaned)) {
-            SecretStore.PutResult.OK -> null
-            SecretStore.PutResult.FAILED -> "端末の鍵でキーを暗号化できませんでした。もう一度試してください"
-            SecretStore.PutResult.KEY_RESET -> "保存しました。端末の鍵が壊れていたので作り直しました。ほかに入れていたキーは読めなくなったので、入れ直してください"
+            SecretStore.PutResult.OK -> KeySave(true)
+            SecretStore.PutResult.FAILED -> KeySave(false, "端末の鍵でキーを暗号化できませんでした。もう一度試してください")
+            SecretStore.PutResult.KEY_RESET -> KeySave(true, "保存しました。端末の鍵が壊れていたので作り直しました。ほかに入れていたキーは読めなくなったので、入れ直してください")
         }
     }
 

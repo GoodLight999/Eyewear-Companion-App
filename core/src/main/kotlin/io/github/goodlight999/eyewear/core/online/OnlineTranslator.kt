@@ -82,7 +82,9 @@ class OnlineTranslator(
             val f = Frame(pcm, sent = false)
             ring.addLast(f); ringMs += frameMs
             // 直近 preRollMs ぶんだけ残す。繋ぎ直しを待っているあいだは、待つあいだの話し声も落とさないよう長めに残す
-            val keepMs = if (link == null && (now < retryAt || spokeWhileWaiting)) maxOf(params.preRollMs, WAIT_RING_MS) else params.preRollMs
+            // 繋いだばかりでまだ受け付けられていない（Ready 前の）接続に送った分も、届いたとは限らないので長めに残す
+            val waiting = (link == null && (now < retryAt || spokeWhileWaiting)) || (link != null && readyAt == 0L && failures > 0)
+            val keepMs = if (waiting) maxOf(params.preRollMs, WAIT_RING_MS) else params.preRollMs
             while (ring.size > 1) {
                 val firstMs = ring.first().pcm.size * 1000.0 / 2 / protocol.inputRate
                 if (ringMs - firstMs < keepMs) break
@@ -212,6 +214,8 @@ class OnlineTranslator(
                     // 繋がってしばらく安定していたなら、それまでの失敗は数えない
                     if (readyAt != 0L && now - readyAt >= params.stableMs) failures = 0
                     readyAt = 0L
+                    // 溜めの範囲に話し声があれば、次に繋いだとき黙っていても送り直す
+                    if (now - lastSpeechAt <= WAIT_RING_MS) spokeWhileWaiting = true
                     failures++
                     retryAt = now + minOf(8_000L, 1_000L shl (failures - 1).coerceAtMost(3))
                     e.kind.fatal || failures >= params.maxFailures

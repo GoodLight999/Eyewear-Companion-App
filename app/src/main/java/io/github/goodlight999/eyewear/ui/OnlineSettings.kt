@@ -90,7 +90,7 @@ internal fun OnlineTranslateSettings(settings: Settings) {
 internal fun SecretField(settings: Settings, name: String, label: String) {
     var saved by remember { mutableStateOf(settings.hasApiKey(name)) }
     var text by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf<String?>(null) }
+    var note by remember { mutableStateOf<Settings.KeySave?>(null) }
     Text(
         label + if (saved) "（保存済み）" else "（まだ入っていません）",
         fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -107,13 +107,16 @@ internal fun SecretField(settings: Settings, name: String, label: String) {
     )
     Row {
         TextButton(enabled = text.isNotBlank(), onClick = {
-            error = settings.setApiKey(name, text)
-            if (error == null || error!!.startsWith("保存しました")) {
+            val r = settings.setApiKey(name, text)
+            note = r
+            if (r.saved) {
                 text = ""
                 saved = true
             }
         }) { Text("保存") }
-        if (saved) TextButton(onClick = { settings.setApiKey(name, null); saved = false; error = null }) { Text("消す") }
+        if (saved) TextButton(onClick = { settings.setApiKey(name, null); saved = false; note = null }) { Text("消す") }
     }
-    error?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error) }
+    note?.message?.let {
+        Text(it, fontSize = 12.sp, color = if (note?.saved == true) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
+    }
 }
