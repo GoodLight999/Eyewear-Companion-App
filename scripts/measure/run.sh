@@ -17,9 +17,6 @@ espeak-ng -v en-us -s 160 -w /tmp/s3.wav "Excuse me, where is the station?"
 espeak-ng -v en-us -s 160 -w /tmp/s8.wav "Excuse me, could you tell me how to get to the central station from here? I think I am lost and my phone battery is almost dead."
 espeak-ng -v en-us -s 160 -w /tmp/s15.wav "We have been working on this project for about three months now, and honestly the hardest part was not the engineering itself but getting everyone to agree on what we were actually trying to build in the first place. Next week we will show the first version to customers."
 for w in /tmp/s3.wav /tmp/s8.wav /tmp/s15.wav; do python3 -c "import soundfile as sf;a,s=sf.read('$w');print('$w',len(a)/s,s)"; done
-python3 - <<'PY'
-import soundfile as sf, numpy as np, scipy.signal as ss
-PY
 pip install -q scipy
 python3 - <<'PY'
 import soundfile as sf, numpy as np
