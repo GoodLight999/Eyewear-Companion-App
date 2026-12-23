@@ -159,6 +159,30 @@ class SettingsPersistenceTest {
         assertEquals("AIzaGoodKey1234567890", Settings(app, PlainVault(app)).apiKey(ApiKeys.GEMINI_FREE))
     }
 
+    @Test fun aKeyTypedByHandWithPausesIsSavedWhole() {
+        val s = Settings(app, PlainVault(app))
+        var shown by mutableStateOf(true)
+        compose.mainClock.autoAdvance = false
+        compose.setContent { if (shown) SecretField(s, ApiKeys.GEMINI_FREE, "キー") }
+        compose.onNode(hasSetTextAction()).performTextInput("AIzaSyHalfTypedKey123")
+        compose.mainClock.advanceTimeBy(AUTO_SAVE_MS * 2)
+        compose.onNode(hasSetTextAction()).performTextInput("RestOfTheKey456789")
+        compose.mainClock.advanceTimeBy(100)
+        shown = false
+        compose.mainClock.advanceTimeBy(100)
+        compose.waitForIdle()
+        assertEquals("AIzaSyHalfTypedKey123RestOfTheKey456789", Settings(app, PlainVault(app)).apiKey(ApiKeys.GEMINI_FREE))
+    }
+
+    @Test fun aStrayLetterAndDoneDoNotReplaceASavedKey() {
+        val s = Settings(app, PlainVault(app)).apply { setApiKey(ApiKeys.GEMINI_FREE, "AIzaGoodKey1234567890") }
+        compose.setContent { SecretField(s, ApiKeys.GEMINI_FREE, "キー") }
+        compose.onNode(hasSetTextAction()).performTextInput("a")
+        compose.onNodeWithText("保存").performClick()
+        compose.waitForIdle()
+        assertEquals("AIzaGoodKey1234567890", Settings(app, PlainVault(app)).apiKey(ApiKeys.GEMINI_FREE))
+    }
+
     @Test fun saveReplacesASavedKey() {
         val s = Settings(app, PlainVault(app)).apply { setApiKey(ApiKeys.GEMINI_FREE, "AIzaOldKey1234567890") }
         compose.setContent { SecretField(s, ApiKeys.GEMINI_FREE, "キー") }
@@ -190,7 +214,7 @@ class SettingsPersistenceTest {
     @Test fun oddValuesInAnImportedFileDoNotBreakReading() {
         // 別の版のファイルや手で直したファイル: 型違い・ない名前の選択肢・範囲外の数
         val file = """{"format":"eyewear-companion-settings","version":1,"settings":{
-            "speechRate":{"t":"s","v":"120"},
+            "speechRate":{"t":"s","v":"130"},
             "defaultTarget":{"t":"s","v":"NO_SUCH_AGENT"},
             "agentMic":{"t":"i","v":3},
             "historyTurns":{"t":"i","v":-1},
@@ -203,7 +227,7 @@ class SettingsPersistenceTest {
         assertEquals(DEFAULT_RATE, s.speechRate)
         assertEquals(io.github.goodlight999.eyewear.core.AgentTarget.CLAUDE, s.defaultTarget)
         assertEquals(MicSource.GLASSES, s.agentMic)
-        assertTrue(s.historyTurns >= 0)
+        assertEquals(0, s.historyTurns)
         assertTrue(s.asrThreads in 1..8)
         assertTrue(s.llmThreads in 1..8)
         s.speakTranslation // 落ちない

@@ -112,6 +112,8 @@ class CompanionService : LifecycleService() {
     @Volatile private var translator: PlamoTranslator? = null
     /** 読み上げの声の男女を見分ける（「話している人の声に合わせる」でモデルがあるときだけ読み込む）。 */
     private var voiceGender: VoiceGenderEstimator? = null
+    /** 声の男女を見分けるモデルがないことを知らせた（アプリを起動しているあいだに1回だけ）。 */
+    private var voiceModelNoticeShown = false
     private var translatorId: String? = null
     private val voiceGuess = SpeakerVoiceGuess()
     /** 声の男女の計算を1つずつ動かす（モデルを同時に2か所から使わない）。 */
@@ -697,7 +699,8 @@ class CompanionService : LifecycleService() {
                 voiceGender = runCatching { VoiceGenderEstimator(f.absolutePath) }
                     .onFailure { AppState.add("読み上げ", "声の男女を見分けるモデルを読み込めなかったので、声の高さで決めます") }
                     .getOrNull()
-            } else {
+            } else if (!voiceModelNoticeShown) {
+                voiceModelNoticeShown = true
                 AppState.add("読み上げ", "声の男女を見分けるモデルがないので、声の高さで決めます（「モデル」の欄から取得できます）")
             }
         }

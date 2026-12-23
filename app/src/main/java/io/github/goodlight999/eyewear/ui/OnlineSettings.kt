@@ -105,14 +105,15 @@ private fun ApiKeyFields(settings: Settings) {
         fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
         modifier = Modifier.padding(top = 10.dp),
     )
-    Note("貼り付けると自動で保存します。保存したキーは画面に出さず、端末の鍵で暗号化して置きます。")
+    Note("キーがまだない欄は、貼り付けると自動で保存します。保存済みのキーを入れ直すときは「保存」かキーボードの完了で置き換えます。保存したキーは画面に出さず、端末の鍵で暗号化して置きます。")
     SecretField(settings, ApiKeys.GEMINI_FREE, "Gemini の無料枠のキー（Google AI Studio で作れます）")
     SecretField(settings, ApiKeys.GEMINI_PAID, "Gemini の有料枠のキー（請求先を設定したプロジェクトのキー）")
     SecretField(settings, ApiKeys.OPENAI, "OpenAI のキー")
 }
 
 /**
- * API キーの入力欄。貼り付けたり打ったりして手を止めると自動で保存する（「保存」を押しても、キーボードの完了でも、画面を離れても保存）。
+ * API キーの入力欄。キーがまだないときは、貼り付けたり打ったりして手を止めると自動で保存する（画面を離れても保存）。
+ * 保存済みのキーは、打ち間違いで消えないよう「貼り付けて保存」「保存」・キーボードの完了でだけ置き換える。
  * 保存した値は画面に出さず、保存済みかどうかだけを出す。
  */
 @Composable
@@ -124,17 +125,25 @@ internal fun SecretField(settings: Settings, name: String, label: String) {
     var lastSaved by remember { mutableStateOf("") }
     var note by remember { mutableStateOf<String?>(null) }
     var noteIsError by remember { mutableStateOf(false) }
-    /** 開いたときにキーがすでにあった（あるキーは、自動では置き換えない。「保存」か完了キーで置き換える）。 */
+    /** 保存済みのキーがあるので、自動では置き換えない（開いたときにあった・自分で保存を押した）。 */
     var replacing by remember { mutableStateOf(saved) }
-    fun save(value: String) {
+    /** 最後に保存しようとして、はねられた。 */
+    var rejected by remember { mutableStateOf(false) }
+    /** [explicit] は「保存」・完了キー・「貼り付けて保存」で保存したとき。 */
+    fun save(value: String, explicit: Boolean = false) {
         if (value.isBlank() || value == lastSaved) return
+        // 保存済みのキーを置き換えるときは、キーに見えないもの（うっかり打った1文字など）で消さない
+        if (replacing && !looksLikeKey(value.trim())) {
+            rejected = true; noteIsError = true; note = "キーに見えないので、保存済みのキーはそのままです"
+            return
+        }
         val r = settings.setApiKey(name, value)
         noteIsError = !r.saved
+        rejected = !r.saved
         note = r.message ?: if (r.saved) "保存しました。アプリを閉じても残ります" else null
         if (r.saved) {
             saved = true; lastSaved = value
-            // キーらしい長さのものを保存したら、そのあとの打ち間違いでは置き換えない（置き換えは「保存」か完了キーで）
-            if (value.length >= MIN_KEY_LENGTH) replacing = true
+            if (explicit) replacing = true
         }
     }
     // 手を止めて0.8秒たったら保存する
@@ -147,24 +156,30 @@ internal fun SecretField(settings: Settings, name: String, label: String) {
     DisposableEffect(Unit) { onDispose { if (!replacing) save(text) } }
     Text(label, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
     val typing = text.isNotBlank() && text != lastSaved
+    val shownSaved = saved && !typing
     Text(
         when {
-            typing && replacing -> "● 保存済み（入れ直したキーは、まだ保存していません。「保存」を押してください）"
+            typing && rejected -> "× いまの入力は保存していません（${if (saved) "前のキーが保存済み" else "キーはまだ入っていません"}）"
+            typing && replacing -> "○ 入れ直したキーは、まだ保存していません。「保存」を押してください（前のキーは保存済み）"
             typing -> "○ 入力中（手を止めると保存します）"
             saved -> "● 保存済み"
             else -> "○ まだ入っていません"
         },
-        fontSize = 13.sp, fontWeight = if (saved) FontWeight.SemiBold else FontWeight.Normal,
-        color = if (saved) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        fontSize = 13.sp, fontWeight = if (shownSaved) FontWeight.SemiBold else FontWeight.Normal,
+        color = when {
+            typing && rejected -> MaterialTheme.colorScheme.error
+            shownSaved -> MaterialTheme.colorScheme.primary
+            else -> MaterialTheme.colorScheme.onSurfaceVariant
+        },
         modifier = Modifier.padding(bottom = 2.dp),
     )
     OutlinedTextField(
         value = text,
-        onValueChange = { text = it; note = null },
+        onValueChange = { text = it; note = null; rejected = false },
         singleLine = true,
         visualTransformation = PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-        keyboardActions = KeyboardActions(onDone = { save(text) }),
+        keyboardActions = KeyboardActions(onDone = { lastSaved = ""; save(text, explicit = true) }),
         placeholder = { Text(if (replacing) "入れ直すときは、貼り付けて「保存」" else "貼り付けると自動で保存します") },
         modifier = Modifier.fillMaxWidth(),
     )
@@ -176,16 +191,17 @@ internal fun SecretField(settings: Settings, name: String, label: String) {
             when {
                 p.isEmpty() -> { noteIsError = true; note = "コピーした文字がありません" }
                 // URL・メールアドレス・文章など、キーに見えないものは保存しない（保存済みのキーを消さないように）
-                p.length < MIN_KEY_LENGTH || "://" in p || '@' in p || p.any { it.isWhitespace() } -> {
+                !looksLikeKey(p) -> {
                     noteIsError = true; note = "コピーした文字がキーに見えないので、保存しませんでした"
                 }
-                else -> { text = p; lastSaved = ""; save(p) }
+                else -> { text = p; lastSaved = ""; save(p, explicit = true) }
             }
         }) { Text("貼り付けて保存") }
         Spacer(Modifier.width(8.dp))
-        OutlinedButton(enabled = text.isNotBlank(), onClick = { lastSaved = ""; save(text) }) { Text("保存") }
+        OutlinedButton(enabled = text.isNotBlank(), onClick = { lastSaved = ""; save(text, explicit = true) }) { Text("保存") }
         if (saved) TextButton(onClick = {
-            settings.setApiKey(name, null); saved = false; replacing = false; text = ""; lastSaved = ""; noteIsError = false; note = "消しました"
+            settings.setApiKey(name, null); saved = false; replacing = false; rejected = false
+            text = ""; lastSaved = ""; noteIsError = false; note = "消しました"
         }) { Text("消す") }
     }
     note?.let {
@@ -196,5 +212,9 @@ internal fun SecretField(settings: Settings, name: String, label: String) {
 /** キーを打つ手が止まってから保存するまでのミリ秒。 */
 internal const val AUTO_SAVE_MS = 800L
 
-/** 「貼り付けて保存」で受け付けるキーの最小の長さ（Gemini のキーは39字、OpenAI のキーはそれより長い）。 */
+/** 「貼り付けて保存」と、保存済みのキーの置き換えで受け付けるキーの最小の長さ（Gemini のキーは39字、OpenAI のキーはそれより長い）。 */
 internal const val MIN_KEY_LENGTH = 20
+
+/** URL・メールアドレス・文章・うっかり打った数文字など、キーに見えないものを見分ける。 */
+internal fun looksLikeKey(s: String): Boolean =
+    s.length >= MIN_KEY_LENGTH && "://" !in s && '@' !in s && s.none { it.isWhitespace() }

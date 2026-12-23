@@ -280,6 +280,33 @@ class OnlineTranslatorTest {
     }
 
     @Test
+    fun speechSurvivesTwoSlowHandshakeFailuresInARow() {
+        // 受け付けられない接続の失敗が分かるまで19秒かかり、それが2回続いても、最初の話し声は3本目に届く
+        val r = Rig()
+        r.run(1_000, speech = true)
+        r.run(19_000, speech = false)
+        r.links[0].onEvent(LiveEvent.Failed(FailKind.NETWORK, "timeout"))
+        r.run(1_100, speech = false)
+        assertEquals(2, r.links.size)
+        r.run(19_000, speech = false)
+        r.links[1].onEvent(LiveEvent.Failed(FailKind.NETWORK, "timeout"))
+        r.run(2_200, speech = false)
+        assertEquals(3, r.links.size)
+        assertTrue(r.links[2].audioMs in 1_000.0..2_600.0, "${r.links[2].audioMs}")
+    }
+
+    @Test
+    fun aGoAwayDuringTheTailEndsSpeechOnTheOldLink() {
+        val r = Rig()
+        r.run(1_000, speech = true)
+        r.links[0].onEvent(LiveEvent.Ready)
+        r.run(320, speech = false)
+        r.links[0].onEvent(LiveEvent.GoAway(5.0))
+        r.settle()
+        assertEquals(1, r.links[0].ends)
+    }
+
+    @Test
     fun aStableLinkEndingWithGoAwayResetsTheCount() {
         val r = Rig(GateParams(maxFailures = 2))
         r.run(300, speech = true)
