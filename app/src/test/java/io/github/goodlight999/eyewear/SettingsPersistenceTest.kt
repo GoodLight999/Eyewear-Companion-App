@@ -172,7 +172,7 @@ class SettingsPersistenceTest {
         compose.mainClock.advanceTimeBy(AUTO_SAVE_MS * 2)
         // 続きを打つ（試験では、欄の文字を打ち終えた全体に入れ替えて真似る）
         compose.onNode(hasSetTextAction()).performTextReplacement("AIzaSyHalfTypedKey123RestOfTheKey456789")
-        compose.mainClock.advanceTimeBy(100)
+        compose.mainClock.advanceTimeBy(AUTO_SAVE_MS * 2)
         shown = false
         compose.mainClock.advanceTimeBy(100)
         compose.waitForIdle()
@@ -298,7 +298,7 @@ class SettingsPersistenceTest {
         // 手で打つので、少しずつ入る（20字以上がまとめて入ると貼り付けとみなす）
         compose.onNode(hasSetTextAction()).performTextReplacement("AIzaSyDRestOfTheKey")
         compose.onNode(hasSetTextAction()).performTextReplacement("AIzaSyDRestOfTheKey45678901234")
-        compose.mainClock.advanceTimeBy(100)
+        compose.mainClock.advanceTimeBy(AUTO_SAVE_MS * 2)
         shown = false
         compose.mainClock.advanceTimeBy(100)
         compose.waitForIdle()
