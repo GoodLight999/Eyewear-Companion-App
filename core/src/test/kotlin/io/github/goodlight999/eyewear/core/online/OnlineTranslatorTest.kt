@@ -304,10 +304,26 @@ class OnlineTranslatorTest {
         r.run(1_000, speech = true)
         r.links[0].onEvent(LiveEvent.Failed(FailKind.NETWORK, "down"))
         r.run(120_000, speech = false)
+        // 話している途中で切れたので、黙っていてもすぐ繋いで送り直す（それは話し声とその前後だけ）
+        assertEquals(2, r.links.size)
+        assertTrue(r.links[1].audioMs in 1_500.0..4_500.0, "${r.links[1].audioMs}")
         r.run(320, speech = true)
         r.run(2_000, speech = false)
+        assertEquals(3, r.links.size)
+        assertTrue(r.links[2].audioMs <= 3_000, "${r.links[2].audioMs}")
+    }
+
+    @Test
+    fun speechCutOffMidwayIsResentEvenIfTheSpeakerPauses() {
+        val r = Rig()
+        r.run(500, speech = true)
+        r.links[0].onEvent(LiveEvent.Ready)
+        r.run(1_000, speech = true)
+        r.links[0].onEvent(LiveEvent.Failed(FailKind.NETWORK, "down"))
+        r.run(4_000, speech = false)
         assertEquals(2, r.links.size)
-        assertTrue(r.links[1].audioMs <= 3_000, "${r.links[1].audioMs}")
+        assertTrue(r.links[1].audioMs >= 1_500, "${r.links[1].audioMs}")
+        assertEquals(1, r.links[1].ends)
     }
 
     @Test

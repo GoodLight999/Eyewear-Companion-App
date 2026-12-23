@@ -184,16 +184,15 @@ class SettingsPersistenceTest {
         assertEquals("AIzaGoodKey1234567890", Settings(app, PlainVault(app)).apiKey(ApiKeys.GEMINI_FREE))
     }
 
-    @Test fun aBackspaceAfterAnAutoSaveDoesNotCutTheKey() {
+    @Test fun aStrayLetterSavedByHandDoesNotReplaceAnAutoSavedKey() {
         val s = Settings(app, PlainVault(app))
-        var shown by mutableStateOf(true)
         compose.mainClock.autoAdvance = false
-        compose.setContent { if (shown) SecretField(s, ApiKeys.GEMINI_FREE, "キー") }
+        compose.setContent { SecretField(s, ApiKeys.GEMINI_FREE, "キー") }
         compose.onNode(hasSetTextAction()).performTextInput("AIzaWholeKey1234567890")
         compose.mainClock.advanceTimeBy(AUTO_SAVE_MS * 2)
-        compose.onNode(hasSetTextAction()).performTextReplacement("AIzaWholeKey123456789")
-        compose.mainClock.advanceTimeBy(AUTO_SAVE_MS * 2)
-        shown = false
+        // 全部選んで1文字に打ち替え、「保存」を押してしまう
+        compose.onNode(hasSetTextAction()).performTextReplacement("a")
+        compose.onNodeWithText("保存").performClick()
         compose.mainClock.advanceTimeBy(100)
         compose.waitForIdle()
         assertEquals("AIzaWholeKey1234567890", Settings(app, PlainVault(app)).apiKey(ApiKeys.GEMINI_FREE))

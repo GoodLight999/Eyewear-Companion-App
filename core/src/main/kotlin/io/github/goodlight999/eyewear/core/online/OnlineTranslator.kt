@@ -333,13 +333,15 @@ class OnlineTranslator(
                 val giveUp = synchronized(lock) {
                     if (stopped) return
                     if (from !== link) return // 古い接続の失敗は気にしない
+                    val wasStreaming = state == State.STREAMING
                     link = null
                     state = State.IDLE
                     replayRing()
                     val now = clock()
                     // 受け付けられる前に切れた接続に送った話し声は届いていない。それが溜めに残っていれば、
                     // 次に繋いだとき黙っていても送り直す（受け付け済みの接続の話し声は届いているので、黙っているなら送り直さない）
-                    if (readyAt == 0L && sentSpeech && ring.any { it.replay && it.speech }) spokeWhileWaiting = true
+                    // 話している途中か、話し終わりをまだ知らせていないうちに切れたときも、届いたか分からない話し声を送り直す
+                    if ((readyAt == 0L || wasStreaming) && sentSpeech && ring.any { it.replay && it.speech }) spokeWhileWaiting = true
                     // 繋がってしばらく安定していたなら、それまでの失敗は数えない
                     if (readyAt != 0L && now - readyAt >= params.stableMs) failures = 0
                     readyAt = 0L
