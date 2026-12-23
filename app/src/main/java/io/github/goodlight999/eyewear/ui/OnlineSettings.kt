@@ -185,7 +185,7 @@ internal fun SecretField(settings: Settings, name: String, label: String) {
         value = text,
         // 長押しで貼ったときは、前の文字に足さず、貼ったものだけにする（キーが2つつながらないように）
         onValueChange = {
-            val clip = if (it.length - text.length >= MIN_KEY_LENGTH) clipboardText(context) else null
+            val clip = if (text.isNotEmpty() && it.length - text.length >= MIN_KEY_LENGTH) clipboardText(context) else null
             text = pastedOver(text, it, clip); note = null; rejected = false
         },
         singleLine = true,
@@ -252,14 +252,29 @@ private fun clipboardText(context: android.content.Context): String? = runCatchi
 private val KEY_PREFIXES = listOf("AIza", "sk-")
 
 /**
- * 欄の文字が [old] から [new] に変わったとき、[MIN_KEY_LENGTH] 字以上がまとめて入り、それがクリップボードの中身 [clip]
- * （キーの形のもの）なら、前の文字に足さず貼ったものだけを返す。打っているとき、自動入力で欄ごと入れ替わったとき、
- * キーの前半を打ってから後半を貼ったとき（欄全体がキーの形で、貼ったものがキーの頭で始まらない）は、そのまま [new]。
+ * 欄の文字が [old] から [new] に変わったとき、[MIN_KEY_LENGTH] 字以上がまとめて入った（貼り付けた）なら、前の文字に足さず、
+ * 入ったキーだけを返す。入ったものは、まずクリップボードの中身 [clip] と照らし合わせ、合わなければ（キーボードの
+ * クリップボード履歴から入れたなど）、差し込まれた位置を探して、キーの頭（AIza・sk-）で始まるものを取り出す。
+ * 打っているとき、自動入力で欄ごと入れ替わったとき、キーの前半を打ってから後半を貼ったときは、そのまま [new]。
  */
 internal fun pastedOver(old: String, new: String, clip: String?): String {
     if (old.isEmpty() || new.length - old.length < MIN_KEY_LENGTH) return new
+    val wholeIsKey = validKey(new.filterNot { it.isWhitespace() })
     val c = clip?.trim().orEmpty()
-    if (c.isEmpty() || c !in new || !validKey(c)) return new
-    if (validKey(new.trim()) && KEY_PREFIXES.none { c.startsWith(it) }) return new
-    return c
+    if (c.isNotEmpty() && c in new && validKey(c)) {
+        // 前半を打ってから後半を貼った（欄全体がキーで、貼ったものがキーの頭で始まらない）
+        if (wholeIsKey && KEY_PREFIXES.none { c.startsWith(it) }) return new
+        return c
+    }
+    // クリップボードと合わない: old のどこかに n 字が差し込まれたとみて、その位置の候補からキーの頭で始まるものを探す
+    val n = new.length - old.length
+    var p = 0
+    while (p < old.length && old[p] == new[p]) p++
+    var q = 0
+    while (q < old.length && old[old.length - 1 - q] == new[new.length - 1 - q]) q++
+    for (at in maxOf(0, old.length - q)..p) {
+        val x = new.substring(at, at + n).trim()
+        if (KEY_PREFIXES.any { x.startsWith(it) } && validKey(x)) return x
+    }
+    return new
 }

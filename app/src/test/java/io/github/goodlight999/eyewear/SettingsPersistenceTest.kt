@@ -273,6 +273,13 @@ class SettingsPersistenceTest {
         assertEquals(k, pastedOver("AIzaSy", k, k.drop(6)))
         // 自動入力などで欄ごと入れ替わった（クリップボードは関係ない）
         assertEquals(k, pastedOver("AIza", k, "something else"))
+        // クリップボードと合わない（キーボードの履歴から入れた・読めなかった）ときも、入ったキーだけ
+        assertEquals(k, pastedOver("a", "a" + k, null))
+        assertEquals(k, pastedOver(old, k + old, null))
+        assertEquals(k, pastedOver(old, old.take(10) + k + old.drop(10), "sk-proj-SomethingElse1234567890"))
+        assertEquals(k, pastedOver("AIzaSy", k, null))
+        // 前半に空白を打ってから後半を貼っても、後半だけにはしない
+        assertEquals("AIzaSy " + k.drop(6), pastedOver("AIzaSy ", "AIzaSy " + k.drop(6), k.drop(6)))
         // 打っているだけ
         assertEquals("abcd", pastedOver("abc", "abcd", null))
         // 違う2つの Gemini のキーがつながったものははねる
