@@ -12,6 +12,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
@@ -72,10 +73,10 @@ class SettingsPersistenceTest {
         val s = Settings(app, PlainVault(app))
         compose.mainClock.autoAdvance = false
         compose.setContent { SecretField(s, ApiKeys.GEMINI_FREE, "キー") }
-        compose.onNode(hasSetTextAction()).performTextInput("AIzaPasted456")
+        compose.onNode(hasSetTextAction()).performTextInput("AIzaPasted4567890123456")
         compose.mainClock.advanceTimeBy(AUTO_SAVE_MS + 200)
         compose.waitForIdle()
-        assertEquals("AIzaPasted456", Settings(app, PlainVault(app)).apiKey(ApiKeys.GEMINI_FREE))
+        assertEquals("AIzaPasted4567890123456", Settings(app, PlainVault(app)).apiKey(ApiKeys.GEMINI_FREE))
     }
 
     @Test fun aKeyIsSavedWhenTheFieldLeavesTheScreenBeforeTheWait() {
@@ -83,13 +84,13 @@ class SettingsPersistenceTest {
         var shown by mutableStateOf(true)
         compose.mainClock.autoAdvance = false
         compose.setContent { if (shown) SecretField(s, ApiKeys.OPENAI, "キー") }
-        compose.onNode(hasSetTextAction()).performTextInput("sk-left-early")
+        compose.onNode(hasSetTextAction()).performTextInput("sk-left-early-1234567890")
         compose.mainClock.advanceTimeBy(100)
         // 自動保存を待たずに画面から外す（下へ流した・アプリを閉じた）
         shown = false
         compose.mainClock.advanceTimeBy(100)
         compose.waitForIdle()
-        assertEquals("sk-left-early", Settings(app, PlainVault(app)).apiKey(ApiKeys.OPENAI))
+        assertEquals("sk-left-early-1234567890", Settings(app, PlainVault(app)).apiKey(ApiKeys.OPENAI))
     }
 
     @Test fun keyFieldsAndTheSaveButtonShowEvenWithDeviceTranslation() {
@@ -175,7 +176,7 @@ class SettingsPersistenceTest {
         assertEquals("AIzaSyHalfTypedKey123RestOfTheKey456789", Settings(app, PlainVault(app)).apiKey(ApiKeys.GEMINI_FREE))
     }
 
-    @Test fun aStrayLetterAndDoneDoNotReplaceASavedKey() {
+    @Test fun aStrayLetterAndSaveDoNotReplaceASavedKey() {
         val s = Settings(app, PlainVault(app)).apply { setApiKey(ApiKeys.GEMINI_FREE, "AIzaGoodKey1234567890") }
         compose.setContent { SecretField(s, ApiKeys.GEMINI_FREE, "キー") }
         compose.onNode(hasSetTextAction()).performTextInput("a")
@@ -215,6 +216,52 @@ class SettingsPersistenceTest {
         compose.mainClock.advanceTimeBy(100)
         compose.waitForIdle()
         assertEquals("AIzaWholeKey1234567890", Settings(app, PlainVault(app)).apiKey(ApiKeys.GEMINI_FREE))
+    }
+
+    @Test fun pastingTheSameKeyTwiceDoesNotSaveItJoined() {
+        val s = Settings(app, PlainVault(app))
+        var shown by mutableStateOf(true)
+        compose.mainClock.autoAdvance = false
+        compose.setContent { if (shown) SecretField(s, ApiKeys.GEMINI_FREE, "キー") }
+        compose.onNode(hasSetTextAction()).performTextInput("AIzaWholeKey1234567890")
+        compose.mainClock.advanceTimeBy(AUTO_SAVE_MS * 2)
+        compose.onNode(hasSetTextAction()).performTextInput("AIzaWholeKey1234567890")
+        compose.mainClock.advanceTimeBy(AUTO_SAVE_MS * 2)
+        shown = false
+        compose.mainClock.advanceTimeBy(100)
+        compose.waitForIdle()
+        assertEquals("AIzaWholeKey1234567890", Settings(app, PlainVault(app)).apiKey(ApiKeys.GEMINI_FREE))
+    }
+
+    @Test fun typingContinuesToSaveAfterAnEarlyDone() {
+        // 手で打っている途中で完了を押してはねられても、続きを打てば自動で保存される
+        val s = Settings(app, PlainVault(app))
+        var shown by mutableStateOf(true)
+        compose.mainClock.autoAdvance = false
+        compose.setContent { if (shown) SecretField(s, ApiKeys.GEMINI_FREE, "キー") }
+        compose.onNode(hasSetTextAction()).performTextInput("AIzaSyD")
+        compose.onNode(hasSetTextAction()).performImeAction()
+        compose.mainClock.advanceTimeBy(AUTO_SAVE_MS * 2)
+        compose.onNode(hasSetTextAction()).performTextInput("RestOfTheKey45678901234")
+        compose.mainClock.advanceTimeBy(100)
+        shown = false
+        compose.mainClock.advanceTimeBy(100)
+        compose.waitForIdle()
+        assertEquals("AIzaSyDRestOfTheKey45678901234", Settings(app, PlainVault(app)).apiKey(ApiKeys.GEMINI_FREE))
+    }
+
+    @Test fun aShortTextIsNotSavedAsAKey() {
+        val s = Settings(app, PlainVault(app))
+        var shown by mutableStateOf(true)
+        compose.mainClock.autoAdvance = false
+        compose.setContent { if (shown) SecretField(s, ApiKeys.OPENAI, "キー") }
+        compose.onNode(hasSetTextAction()).performTextInput("a")
+        compose.onNode(hasSetTextAction()).performImeAction()
+        compose.mainClock.advanceTimeBy(AUTO_SAVE_MS * 2)
+        shown = false
+        compose.mainClock.advanceTimeBy(100)
+        compose.waitForIdle()
+        assertNull(Settings(app, PlainVault(app)).apiKey(ApiKeys.OPENAI))
     }
 
     @Test fun saveReplacesASavedKey() {
