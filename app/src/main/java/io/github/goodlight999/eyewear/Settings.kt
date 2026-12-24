@@ -119,7 +119,7 @@ class Settings(context: Context, private val secrets: KeyVault = SecretStore(con
         set(v) = p.edit().putInt("speechRate", v).apply()
 
     /**
-     * オンライン翻訳で訳の声が溜まったときに追いつく最大の速さ（％）。訳の声は捨てずに、溜まったらこの速さへ一気に切り替え、
+     * 翻訳（オンラインでも端末の読み上げでも）で訳の声が溜まったときに追いつく最大の速さ（％）。訳の声は捨てずに、溜まったらこの速さへ一気に切り替え、
      * 追いついたらふだんの速さ（[speechRate]）に戻す。ふだんの速さ以下にすると追いつかない。
      */
     var catchUpRate: Int

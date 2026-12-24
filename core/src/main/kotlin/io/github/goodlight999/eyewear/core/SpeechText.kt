@@ -38,4 +38,24 @@ object SpeechText {
         if (sb.isNotBlank()) out += sb.toString().trim()
         return out.filter { it.isNotEmpty() }
     }
+
+    /**
+     * 文ごとに分ける（翻訳の読み上げ用。速さを文の区切りで切り替えるため）。
+     * 「。！？!?」と改行のあと、空白か終わりが続く「.」のあとで切る（「3.5」は切らない）。[max] 字を超える文はそこでも切る。
+     */
+    fun sentences(text: String, max: Int = 300): List<String> {
+        val out = mutableListOf<String>()
+        val sb = StringBuilder()
+        for (i in text.indices) {
+            val ch = text[i]
+            sb.append(ch)
+            val end = ch in "。！？!?\n" || (ch == '.' && (i + 1 == text.length || text[i + 1].isWhitespace()))
+            if (end || sb.length >= max) {
+                if (sb.isNotBlank()) out += sb.toString().trim()
+                sb.clear()
+            }
+        }
+        if (sb.isNotBlank()) out += sb.toString().trim()
+        return out.filter { it.isNotEmpty() }
+    }
 }

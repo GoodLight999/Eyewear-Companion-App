@@ -230,7 +230,7 @@ private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
                 "訳の声が溜まったときに追いつく最大の速さ",
                 settings.catchUpRate,
                 Settings.MIN_CATCH_UP_RATE..Settings.MAX_CATCH_UP_RATE,
-                "オンライン翻訳で訳の声が溜まったら、捨てずにこの速さへ一気に切り替え、追いついたら上の速さに戻す（声の高さは変えない）。上の速さ以下にすると速めない",
+                "翻訳（オンラインでも端末でも）で訳の声が溜まったら、捨てずにこの速さへ一気に切り替え、追いついたら上の速さに戻す（声の高さは変えない。端末の読み上げでは文の区切りで切り替える）。上の速さ以下にすると速めない",
             ) { settings.catchUpRate = it }
             PercentSlider("読み上げの音量", settings.speechVolume, 0..Speaker.MAX_VOLUME, "100% で端末のメディア音量のまま") {
                 settings.speechVolume = it; sample()

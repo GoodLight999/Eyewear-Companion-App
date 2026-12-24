@@ -406,7 +406,10 @@ class CompanionService : LifecycleService() {
         )
         AppState.add("訳", out)
         if (settings.speakTranslation && AppState.mode.value == Mode.TRANSLATING) {
-            speaker.speak(out, settings.targetLang, gender = gender, rate = settings.speechRate / 100f)
+            speaker.speak(
+                out, settings.targetLang, gender = gender,
+                rate = settings.speechRate / 100f, maxRate = settings.catchUpRate / 100f,
+            )
         }
     }
 
