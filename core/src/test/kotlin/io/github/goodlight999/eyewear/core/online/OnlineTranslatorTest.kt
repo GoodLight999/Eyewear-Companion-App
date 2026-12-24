@@ -23,11 +23,13 @@ class OnlineTranslatorTest {
         var now = 0L
         val links = mutableListOf<FakeLink>()
         val events = mutableListOf<LiveEvent>()
+        /** 訳を受け取ったあとに呼ばれる（受け取りの途中で別の接続から届く場合を試す）。 */
+        var hook: (LiveEvent) -> Unit = {}
         val scheduler = Executors.newSingleThreadScheduledExecutor()
         val t = OnlineTranslator(
             protocol,
             LinkFactory { cb -> FakeLink(cb).also { links += it } },
-            { e -> synchronized(events) { events += e } },
+            { e -> synchronized(events) { events += e }; hook(e) },
             params,
             OnlineUsage { now },
             { now },
@@ -151,6 +153,25 @@ class OnlineTranslatorTest {
         old.onEvent(LiveEvent.Closed)
         r.settle()
         assertEquals(listOf<Byte>(1, 2), synchronized(r.events) { r.events.filterIsInstance<LiveEvent.Audio>().map { it.pcm[0] } })
+    }
+
+    @Test
+    fun aTranslationArrivingWhileTheHeldOnesPlayWaitsItsTurn() {
+        // 溜めた訳を流している途中で新しい接続から届いた訳は、溜めた訳のあとに流す
+        val r = Rig()
+        r.run(500, speech = true)
+        val old = r.links[0]
+        old.onEvent(LiveEvent.Ready)
+        old.onEvent(LiveEvent.GoAway(50.0))
+        val new = r.links[1]
+        new.onEvent(LiveEvent.Audio(byteArrayOf(2), 24_000))
+        new.onEvent(LiveEvent.Audio(byteArrayOf(3), 24_000))
+        old.onEvent(LiveEvent.Audio(byteArrayOf(1), 24_000))
+        var sent = false
+        r.hook = { e -> if (!sent && e is LiveEvent.Audio && e.pcm[0] == 2.toByte()) { sent = true; new.onEvent(LiveEvent.Audio(byteArrayOf(4), 24_000)) } }
+        old.onEvent(LiveEvent.Closed)
+        r.settle()
+        assertEquals(listOf<Byte>(1, 2, 3, 4), synchronized(r.events) { r.events.filterIsInstance<LiveEvent.Audio>().map { it.pcm[0] } })
     }
 
     @Test

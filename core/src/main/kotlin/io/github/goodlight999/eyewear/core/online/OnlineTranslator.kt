@@ -87,6 +87,9 @@ class OnlineTranslator(
     private var draining: LiveLink? = null
     /** 古い接続が訳し終えるまで、新しい接続から届いた訳を溜めておく（2つの接続の訳の声が混ざらないように）。 */
     private val held = ArrayList<LiveEvent>()
+
+    /** 溜めた訳を流しているあいだは真。そのあいだに届いた新しい接続の訳も溜めて、順番を守る。 */
+    private var replaying = false
     private val ring = ArrayDeque<Frame>()
     private var ringMs = 0.0
     private val upsampler = if (protocol.inputRate == 24_000) Upsampler16to24() else null
@@ -300,7 +303,7 @@ class OnlineTranslator(
         val from = synchronized(lock) { who() }
         // 古い接続が訳の残りを出しているあいだは、新しい接続の訳を溜めておき、古い接続を閉じてから流す
         if (e is LiveEvent.Audio || e is LiveEvent.SourceText || e is LiveEvent.TranslatedText || e == LiveEvent.TurnComplete) {
-            val hold = synchronized(lock) { (from != null && from === link && draining != null).also { if (it) held += e } }
+            val hold = synchronized(lock) { (from != null && from === link && (draining != null || replaying)).also { if (it) held += e } }
             if (hold) {
                 if (e is LiveEvent.Audio) usage.addOutput(e.pcm.size, e.sampleRate)
                 return
@@ -382,12 +385,18 @@ class OnlineTranslator(
 
     /** 古い接続が終わったので、溜めておいた新しい接続の訳を順に流す。 */
     private fun releaseHeld(old: LiveLink) {
-        val out = synchronized(lock) {
+        synchronized(lock) {
             if (draining !== old) return
             draining = null
-            ArrayList(held).also { held.clear() }
+            replaying = true
         }
-        for (e in out) listener(e)
+        // 流しているあいだに新しい接続から届いた訳も held に溜まるので、空になるまで順に流す
+        while (true) {
+            val out = synchronized(lock) {
+                if (held.isEmpty()) { replaying = false; null } else ArrayList(held).also { held.clear() }
+            } ?: return
+            for (e in out) listener(e)
+        }
     }
 
     /** 届いたか分からない直近の音を、次の接続でもう一度送れるようにする。 */
