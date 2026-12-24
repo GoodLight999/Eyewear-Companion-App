@@ -19,7 +19,7 @@ import kotlin.concurrent.thread
 /**
  * オンラインの翻訳から届いた訳の声（24kHz の PCM）を流す。
  * 翻訳中はマイクと同じ通話の経路に流す（エコーキャンセルが効く）。端末の読み上げと同じ音量の決め方（手動の音量＋騒音での上乗せ）を使う。
- * ふだんは [speed] で流し、訳の声が溜まったら [maxSpeed] まで速めて追いつく（声の高さは変えない。[CatchUpSpeed]）。
+ * ふだんは [speed] で流し、訳の声が溜まったら [maxSpeed] に一気に切り替えて追いつく（声の高さは変えない。[CatchUpSpeed]）。
  */
 class OnlinePlayer(
     callRoute: Boolean,
@@ -86,7 +86,6 @@ class OnlinePlayer(
         }
         writer = thread(name = "online-player", isDaemon = true) {
             try {
-                var last = SystemClock.elapsedRealtime()
                 while (running) {
                     val chunk = runCatching { queue.take() }.getOrNull() ?: break
                     if (!running || chunk.isEmpty()) break
@@ -95,10 +94,8 @@ class OnlinePlayer(
                     applyVolume()
                     var off = 0
                     while (running && off < chunk.size) {
-                        // 約0.1秒ずつ渡し、そのたびに溜まり具合で速さを決め直す（AudioTrack に伝えるのは間引く）
-                        val now = SystemClock.elapsedRealtime()
-                        catchUp.update(backlogSec(), (now - last) / 1000.0)
-                        last = now
+                        // 約0.1秒ずつ渡し、そのたびに溜まり具合で速さ（ふだんか最大の2段）を決め直す
+                        catchUp.update(backlogSec())
                         applySpeed()
                         val n = track.write(chunk, off, minOf(chunk.size - off, BLOCK_BYTES))
                         if (n <= 0) break
@@ -136,10 +133,9 @@ class OnlinePlayer(
     private fun backlogSec(): Double =
         (inTrackFrames() + queuedBytes.get().coerceAtLeast(0) / 2).toDouble() / sampleRate
 
-    /** 決めた速さを AudioTrack に伝える（声の高さは変えない）。ふだんの速さと最大の速さに着いたときはすぐ伝える。 */
+    /** 決めた速さを AudioTrack にすぐ伝える（声の高さは変えない。速さは2段だけなので、切り替えたときだけ伝わる）。 */
     private fun applySpeed() {
-        val r = catchUp.rate
-        setter.request(r, SystemClock.elapsedRealtime(), exact = r == catchUp.base || r == catchUp.max)
+        setter.request(catchUp.rate, SystemClock.elapsedRealtime(), exact = true)
     }
 
     /** 訳の声を足す（複数の接続のスレッドから呼ばれても1つずつ）。 */

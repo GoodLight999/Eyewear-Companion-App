@@ -5,61 +5,33 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class CatchUpSpeedTest {
-    private fun CatchUpSpeed.run(backlogSec: Double, seconds: Double): Float {
-        repeat((seconds / 0.1).toInt()) { update(backlogSec, 0.1) }
-        return rate
+    @Test
+    fun itSwitchesStraightToTheMaximumAndBackWithNothingInBetween() {
+        val c = CatchUpSpeed(1.2f, 2.5f)
+        assertEquals(1.2f, c.update(1.9))
+        assertEquals(2.5f, c.update(2.1))
+        // 溜まりが減っても、戻す溜まりまでは最大のまま（途中の速さは使わない）
+        assertEquals(2.5f, c.update(1.0))
+        assertEquals(2.5f, c.update(0.31))
+        assertEquals(1.2f, c.update(0.29))
+        // 戻したあとも、上げる溜まりを超えるまではふだんの速さ
+        assertEquals(1.2f, c.update(1.5))
     }
 
     @Test
-    fun aSmallBacklogKeepsTheUsualSpeed() {
+    fun resetGoesBackToTheUsualSpeedAtOnce() {
         val c = CatchUpSpeed(1.2f, 2.5f)
-        assertEquals(1.2f, c.run(0.9, 10.0))
-    }
-
-    @Test
-    fun aLargeBacklogRisesToTheMaximumButNoFurther() {
-        val c = CatchUpSpeed(1.2f, 2.5f)
-        assertEquals(2.5f, c.run(20.0, 10.0), 1e-4f)
-    }
-
-    @Test
-    fun theSpeedChangesGradually() {
-        val c = CatchUpSpeed(1.2f, 2.5f)
-        c.update(20.0, 1.0)
-        assertEquals(1.7f, c.rate, 1e-4f)
-        // 一度に長い時間がたっても、1秒ぶんまでしか変えない
-        c.update(20.0, 30.0)
-        assertEquals(2.2f, c.rate, 1e-4f)
-    }
-
-    @Test
-    fun theSpeedFollowsTheBacklogInBetween() {
-        // 溜まり3秒なら 1.2 + 0.5 × (3 − 1) = 2.2倍
-        val c = CatchUpSpeed(1.2f, 2.5f)
-        assertEquals(2.2f, c.run(3.0, 10.0), 1e-4f)
-    }
-
-    @Test
-    fun itReturnsToTheUsualSpeedWhenCaughtUp() {
-        val c = CatchUpSpeed(1.2f, 2.5f)
-        c.run(20.0, 10.0)
-        assertEquals(1.2f, c.run(0.0, 10.0), 1e-4f)
+        c.update(5.0)
+        c.reset()
+        assertEquals(1.2f, c.rate)
     }
 
     @Test
     fun aMaximumAtOrBelowTheUsualSpeedTurnsCatchingUpOff() {
         val c = CatchUpSpeed(1.5f, 1.2f)
         assertEquals(1.5f, c.max)
-        assertEquals(1.5f, c.run(30.0, 10.0))
-        assertTrue(CatchUpSpeed(1.0f, 1.0f).run(30.0, 10.0) == 1.0f)
-    }
-
-    @Test
-    fun resetGoesBackToTheUsualSpeedAtOnce() {
-        val c = CatchUpSpeed(1.2f, 2.5f)
-        c.run(20.0, 10.0)
-        c.reset()
-        assertEquals(1.2f, c.rate)
+        assertEquals(1.5f, c.update(30.0))
+        assertTrue(CatchUpSpeed(1.0f, 1.0f).update(30.0) == 1.0f)
     }
 
     @Test
