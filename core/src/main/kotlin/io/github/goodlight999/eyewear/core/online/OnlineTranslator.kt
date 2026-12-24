@@ -337,8 +337,9 @@ class OnlineTranslator(
                 val prev = synchronized(lock) { draining.takeIf { !stopped && from != null && from === link } }
                 if (prev != null) endDraining(prev)
                 var now: LiveLink? = null
-                synchronized(lock) {
-                    if (stopped || from !== link || from == null) return@synchronized
+                val switched = synchronized(lock) {
+                    // 止めたあとや、もう切り替えた古い接続からの予告（残り時間の更新で何度も来る）では切り替えない
+                    if (stopped || from !== link || from == null) return@synchronized false
                     // 新しい接続に移る。古いほうは、送った分の訳が届くのを少し待ってから閉じる
                     // しばらく安定していた接続が向こうの都合で終わるなら、それまでの失敗は数えない
                     if (readyAt != 0L && clock() - readyAt >= params.stableMs) failures = 0
@@ -358,9 +359,10 @@ class OnlineTranslator(
                     draining = from
                     // 待ってから打ち切る（予約できなければすぐ。鍵の外で行う）
                     if (runCatching { scheduler.schedule({ endDraining(from) }, OLD_LINK_GRACE_MS, TimeUnit.MILLISECONDS) }.isFailure) now = from
+                    true
                 }
                 now?.let { endDraining(it) }
-                listener(LiveEvent.Notice("接続の切り替え（向こうの都合）"))
+                if (switched) listener(LiveEvent.Notice("接続の切り替え（向こうの都合）"))
                 return
             }
             LiveEvent.IdleClosed, LiveEvent.Closed -> {
@@ -378,11 +380,11 @@ class OnlineTranslator(
                 if (e == LiveEvent.Closed) return
             }
             is LiveEvent.Failed -> {
-                // 古い接続の失敗は気にしない（溜めた訳は流す。鍵の外で流す）
-                if (from != null && synchronized(lock) { from !== link }) { releaseHeld(from); return }
+                // いまの接続かどうかは、状態を変えるのと同じ鍵の中で読む。古い接続の失敗は気にしない（溜めた訳は鍵の外で流す）
+                var old = false
                 val giveUp = synchronized(lock) {
+                    if (from !== link) { old = true; return@synchronized false }
                     if (stopped) return
-                    if (from !== link) return
                     val wasStreaming = state == State.STREAMING
                     link = null
                     state = State.IDLE
@@ -399,6 +401,7 @@ class OnlineTranslator(
                     retryAt = now + minOf(8_000L, 1_000L shl (failures - 1).coerceAtMost(3))
                     e.kind.fatal || failures >= params.maxFailures
                 }
+                if (old) { if (from != null) releaseHeld(from); return }
                 if (giveUp) {
                     synchronized(lock) { stopped = true }
                     listener(if (e.kind.fatal) e else LiveEvent.Failed(e.kind, "${params.maxFailures}回続けて繋がりませんでした（${e.message}）"))
@@ -428,11 +431,16 @@ class OnlineTranslator(
             replaying = true
         }
         // 流しているあいだに新しい接続から届いた訳も held に溜まるので、空になるまで順に流す
-        while (true) {
-            val out = synchronized(lock) {
-                if (held.isEmpty()) { replaying = false; null } else ArrayList(held).also { held.clear() }
-            } ?: return
-            for (e in out) listener(e)
+        // listener が例外を投げても、溜めっぱなしにならないよう、流し終わりの印は必ず戻す
+        try {
+            while (true) {
+                val out = synchronized(lock) {
+                    if (held.isEmpty()) { replaying = false; null } else ArrayList(held).also { held.clear() }
+                } ?: return
+                for (e in out) listener(e)
+            }
+        } finally {
+            synchronized(lock) { replaying = false }
         }
     }
 

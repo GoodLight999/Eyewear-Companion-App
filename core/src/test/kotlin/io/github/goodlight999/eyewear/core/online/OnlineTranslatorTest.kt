@@ -340,6 +340,39 @@ class OnlineTranslatorTest {
     }
 
     @Test
+    fun aRepeatedGoAwayFromTheOldLinkDoesNotAnnounceASwitch() {
+        // もう切り替えた古い接続から残り時間の更新が来ても、切り替えの知らせは出さない
+        val r = Rig()
+        r.run(500, speech = true)
+        val old = r.links[0]
+        old.onEvent(LiveEvent.Ready)
+        old.onEvent(LiveEvent.GoAway(50.0))
+        old.onEvent(LiveEvent.GoAway(20.0))
+        r.t.stop()
+        r.links[1].onEvent(LiveEvent.GoAway(50.0))
+        r.settle()
+        assertEquals(1, synchronized(r.events) { r.events.count { it is LiveEvent.Notice && it.message.contains("切り替え") } })
+        assertEquals(2, r.links.size)
+    }
+
+    @Test
+    fun aFailingListenerDoesNotLeaveTranslationsHeldForever() {
+        // 溜めた訳を流している最中に受け取り側が例外を投げても、そのあとの訳は溜めっぱなしにならない
+        val r = Rig()
+        r.run(500, speech = true)
+        val old = r.links[0]
+        old.onEvent(LiveEvent.Ready)
+        old.onEvent(LiveEvent.GoAway(50.0))
+        val new = r.links[1]
+        new.onEvent(LiveEvent.Audio(byteArrayOf(2), 24_000))
+        r.hook = { e -> if (e is LiveEvent.Audio && e.pcm[0] == 2.toByte()) error("boom") }
+        runCatching { old.onEvent(LiveEvent.Closed) }
+        r.hook = {}
+        new.onEvent(LiveEvent.Audio(byteArrayOf(3), 24_000))
+        assertEquals(listOf<Byte>(2, 3), r.audioOrder())
+    }
+
+    @Test
     fun afterAGoAwayTheNewLinkGetsNothingIfTheSpeakerStops() {
         val r = Rig()
         r.run(1_000, speech = true)
