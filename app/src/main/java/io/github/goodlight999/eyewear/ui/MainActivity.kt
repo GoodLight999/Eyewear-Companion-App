@@ -194,6 +194,7 @@ private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
 
         item { Section("翻訳") }
         item {
+            OnlineTranslateSettings(settings)
             LanguagePicker("相手の言葉", settings.sourceLang) { settings.sourceLang = it }
             LanguagePicker("訳す先", settings.targetLang) { settings.targetLang = it }
             Toggle("訳す先の言語で話された声は訳さない（読み上げもしない）", settings.skipOwnLanguage) { settings.skipOwnLanguage = it }
@@ -225,6 +226,12 @@ private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
             PercentSlider("訳を読み上げる速さ", settings.speechRate, Speaker.MIN_RATE..Speaker.MAX_RATE, "100% が端末の標準") {
                 settings.speechRate = it; sample()
             }
+            PercentSlider(
+                "訳の声が溜まったときに追いつく最大の速さ",
+                settings.catchUpRate,
+                Settings.MIN_CATCH_UP_RATE..Settings.MAX_CATCH_UP_RATE,
+                "翻訳（オンラインでも端末でも）で訳の声が溜まったら、捨てずにこの速さへ一気に切り替え、追いついたら上の速さに戻す（声の高さは変えない。端末の読み上げでは文の区切りで切り替える）。上の速さ以下にすると速めない",
+            ) { settings.catchUpRate = it }
             PercentSlider("読み上げの音量", settings.speechVolume, 0..Speaker.MAX_VOLUME, "100% で端末のメディア音量のまま") {
                 settings.speechVolume = it; sample()
             }
@@ -241,10 +248,19 @@ private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
             TextButton(onClick = {
                 sample()
                 if (settings.voiceMode == VoiceMode.MATCH_SPEAKER) {
-                    AppState.add("読み上げ", "話している人に合わせる設定では、声の高さから女性・男性の声を選びます（試しは女性の声）")
+                    AppState.add("読み上げ", "話している人に合わせる設定では、声の特徴と高さから女性・男性の声を選びます（試しは女性の声）")
                 }
             }) { Text("読み上げを試す") }
             NumberField("前の訳をいくつ参考にするか", settings.historyTurns) { settings.historyTurns = it.coerceIn(0, 8) }
+            Choice(
+                "話し終わりとみなす無音（端末の翻訳）",
+                listOf(300, 400, 500, 700, 1000).map { ms -> "%.1f秒".format(ms / 1000f) + (if (ms == 500) "（標準）" else "") to ms },
+                settings.segmentSilenceMs,
+            ) { settings.segmentSilenceMs = it }
+            Text(
+                "短くすると早く訳し始めますが、文の途中の息つぎで切れやすくなります。次に翻訳を始めたときから効きます。",
+                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             TextArea("場面の説明（任意）", settings.context) { settings.context = it }
             TextArea("用語集（1行に「原語 => 訳語」）", settings.glossary) { settings.glossary = it }
         }
@@ -293,6 +309,8 @@ private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
                         ModelCatalog.byId(settings.translateAsrModel),
                         ModelCatalog.byId(settings.translatorModel),
                         ModelCatalog.byId(settings.agentAsrModel),
+                        // 読み上げの声を話している人に合わせるときは、声の男女を見分けるモデルも取る
+                        ModelCatalog.SPEAKER_VOICE.takeIf { settings.voiceMode == VoiceMode.MATCH_SPEAKER },
                     )
                     val n = ModelJobs.downloadAll(context, selected)
                     AppState.add("モデル", if (n == 0) "選んでいるモデルはどれも保存済みか取得中です" else "選んでいるモデル${n}件の取得を頼みました")
@@ -333,6 +351,9 @@ private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
                 settings.unloadAgentAsrAfterMin = it.coerceAtLeast(0)
             }
         }
+
+        item { Section("設定の書き出し・読み込み") }
+        item { BackupSettings(settings) }
 
         item { Section("準備") }
         item {
@@ -567,7 +588,8 @@ internal fun <T> Choice(label: String, options: List<Pair<String, T>>, initial: 
         // 選んだ値は幅の半分までにして折り返す（長い値で項目名が1文字幅に潰れないように）
         Column(Modifier.weight(1f, fill = false), horizontalAlignment = Alignment.End) {
             TextButton(onClick = { open = true }) {
-                Text(options.firstOrNull { it.second == current }?.first ?: "—", textAlign = TextAlign.End)
+                // 押すと選べることが分かるよう、下向きの印をつける
+                Text((options.firstOrNull { it.second == current }?.first ?: "—") + " ▾", textAlign = TextAlign.End)
             }
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 for ((name, value) in options) {

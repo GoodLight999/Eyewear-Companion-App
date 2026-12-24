@@ -7,13 +7,16 @@ import androidx.test.core.app.ApplicationProvider
 import io.github.goodlight999.eyewear.core.VoiceGender
 import io.github.goodlight999.eyewear.util.Speaker
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowTextToSpeech
 import java.util.Locale
+import java.util.concurrent.Executor
 
 /** 読み上げの声を、話している人の性別に合わせて選べるか。 */
 @RunWith(RobolectricTestRunner::class)
@@ -57,7 +60,7 @@ class SpeakerTest {
         ShadowTextToSpeech.addVoice(jaM)
         ShadowTextToSpeech.addLanguageAvailability(Locale.JAPANESE)
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val speaker = Speaker(app) { 3f }
+        val speaker = Speaker(app, Executor { it.run() }) { 3f }
         val tts = ShadowTextToSpeech.getLastTextToSpeechInstance()
         val shadow = Shadow.extract<ShadowTextToSpeech>(tts)
         shadow.onInitListener.onInit(TextToSpeech.SUCCESS)
@@ -67,5 +70,38 @@ class SpeakerTest {
         speaker.speak("さようなら", "ja", gender = VoiceGender.FEMALE)
         assertEquals(jaF, shadow.currentVoice)
         speaker.release()
+    }
+
+    @Test fun speakingIsReadWithoutWaitingForTheSpeechThread() {
+        ShadowTextToSpeech.addLanguageAvailability(Locale.JAPANESE)
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        // 読み上げのスレッドが動かないあいだも、呼び出し側は待たされず、読み上げ中だとわかる
+        val tasks = ArrayList<Runnable>()
+        val speaker = Speaker(app, Executor { tasks += it }) { 0f }
+        val shadow = Shadow.extract<ShadowTextToSpeech>(ShadowTextToSpeech.getLastTextToSpeechInstance())
+        shadow.onInitListener.onInit(TextToSpeech.SUCCESS)
+        speaker.speak("こんにちは。", "ja")
+        assertTrue(speaker.speaking)
+        assertNull("読み上げ側を触るのは読み上げのスレッドだけ", shadow.lastSpokenText)
+        tasks.toList().forEach { it.run() }
+        assertEquals("こんにちは。", shadow.lastSpokenText)
+        assertTrue(speaker.speaking)
+    }
+
+    @Test fun nothingIsSpokenAfterRelease() {
+        ShadowTextToSpeech.addLanguageAvailability(Locale.JAPANESE)
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val tasks = ArrayList<Runnable>()
+        val speaker = Speaker(app, Executor { tasks += it }) { 0f }
+        val shadow = Shadow.extract<ShadowTextToSpeech>(ShadowTextToSpeech.getLastTextToSpeechInstance())
+        shadow.onInitListener.onInit(TextToSpeech.SUCCESS)
+        // 片づける前に積まれた読み上げも、片づけたあとに読み上げ側へ渡さない
+        speaker.speak("まだ読まない。", "ja")
+        speaker.release()
+        speaker.speak("片づけたあと。", "ja")
+        tasks.toList().forEach { it.run() }
+        assertNull(shadow.lastSpokenText)
+        assertTrue(shadow.isShutdown)
+        assertFalse(speaker.speaking)
     }
 }

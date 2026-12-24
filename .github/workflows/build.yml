@@ -62,15 +62,16 @@ jobs:
       - name: テスト用の鍵で署名と誤配布の防止を検証
         run: bash scripts/test-signing.sh
 
+      # main に入ったとき、または手動で起動したとき（main 以外の枝なら暫定版）に署名する
       - name: 配布用 APK の署名と検証
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
         env:
           EYEWEAR_SIGNING: ${{ secrets.EYEWEAR_SIGNING }}
         run: bash scripts/sign-release.sh
 
       - uses: actions/upload-artifact@v4
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
         with:
-          name: eyewear-companion-apk
+          name: ${{ github.ref == 'refs/heads/main' && 'eyewear-companion-apk' || 'eyewear-companion-apk-provisional' }}
           path: dist/Eyewear-Companion.apk
           if-no-files-found: error

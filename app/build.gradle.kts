@@ -104,6 +104,9 @@ dependencies {
     testImplementation("androidx.test:core-ktx:1.6.1")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    // 設定画面の入力欄を Robolectric の上で動かす
+    testImplementation(platform("androidx.compose:compose-bom:2025.06.01"))
+    testImplementation("androidx.compose.ui:ui-test-junit4")
 
     // エミュレータで画面と入口を動かす試験
     androidTestImplementation("androidx.test:runner:1.6.2")
