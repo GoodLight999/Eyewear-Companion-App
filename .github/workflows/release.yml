@@ -1,0 +1,46 @@
+name: release
+
+# 手動のときだけ動く。指定した build の実行で作った APK を、作り直さずに Releases へ載せる。
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "APK を作った build の実行 ID"
+        required: true
+      tag:
+        description: "タグ（例 v0.1.0）"
+        required: true
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          path: dist
+
+      - name: 配布用の鍵で署名されているか確かめて公開する
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          expected=$(sed -n 's/^expected=//p' scripts/sign-release.sh)
+          apk=$(find dist -name Eyewear-Companion.apk | head -1)
+          test -n "$apk"
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+          "$signer" verify --print-certs "$apk" | grep -q "certificate SHA-256 digest: $expected"
+          sha256sum "$apk"
+          notes="docs/releases/$TAG.md"
+          test -f "$notes"
+          gh release create "$TAG" "$apk" --target main --title "Eyewear Companion $TAG" --notes-file "$notes"
