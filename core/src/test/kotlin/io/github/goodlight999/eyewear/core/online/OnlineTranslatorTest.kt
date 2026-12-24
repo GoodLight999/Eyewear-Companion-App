@@ -2,6 +2,7 @@ package io.github.goodlight999.eyewear.core.online
 
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -172,6 +173,87 @@ class OnlineTranslatorTest {
         old.onEvent(LiveEvent.Closed)
         r.settle()
         assertEquals(listOf<Byte>(1, 2, 3, 4), synchronized(r.events) { r.events.filterIsInstance<LiveEvent.Audio>().map { it.pcm[0] } })
+    }
+
+    private fun Rig.audioOrder() = synchronized(events) { events.filterIsInstance<LiveEvent.Audio>().map { it.pcm[0] } }
+
+    @Test
+    fun heldTranslationsAreReleasedWithoutHoldingTheLock() {
+        // 古い接続が失敗して溜めた訳を流すとき、鍵を持ったまま流さない（流している途中でも、ほかのスレッドが状態を読める）
+        val r = Rig()
+        r.run(500, speech = true)
+        val old = r.links[0]
+        old.onEvent(LiveEvent.Ready)
+        old.onEvent(LiveEvent.GoAway(50.0))
+        r.links[1].onEvent(LiveEvent.Audio(byteArrayOf(2), 24_000))
+        var readable = false
+        r.hook = { e ->
+            if (e is LiveEvent.Audio && e.pcm[0] == 2.toByte()) {
+                val th = thread { r.t.connected }
+                th.join(1_000)
+                readable = !th.isAlive
+            }
+        }
+        old.onEvent(LiveEvent.Failed(FailKind.NETWORK, "down"))
+        r.settle()
+        assertEquals(listOf<Byte>(2), r.audioOrder())
+        assertTrue(readable)
+    }
+
+    @Test
+    fun afterStopTheNewLinksTranslationStillWaitsItsTurn() {
+        // 止めたあとも、新しい接続の訳は古い接続の訳を追い越さない
+        val r = Rig()
+        r.run(500, speech = true)
+        val old = r.links[0]
+        old.onEvent(LiveEvent.Ready)
+        old.onEvent(LiveEvent.GoAway(50.0))
+        val new = r.links[1]
+        new.onEvent(LiveEvent.Audio(byteArrayOf(2), 24_000))
+        r.t.stop()
+        new.onEvent(LiveEvent.Audio(byteArrayOf(3), 24_000))
+        old.onEvent(LiveEvent.Audio(byteArrayOf(1), 24_000))
+        assertEquals(listOf<Byte>(1), r.audioOrder())
+        old.onEvent(LiveEvent.Closed)
+        assertEquals(listOf<Byte>(1, 2, 3), r.audioOrder())
+    }
+
+    @Test
+    fun aFinishedOldLinksLateTranslationIsDropped() {
+        // 切り替えを終えた古い接続から遅れて届いた訳は、新しい接続の訳と混ぜない
+        val r = Rig()
+        r.run(500, speech = true)
+        val old = r.links[0]
+        old.onEvent(LiveEvent.Ready)
+        old.onEvent(LiveEvent.GoAway(50.0))
+        r.links[1].onEvent(LiveEvent.Audio(byteArrayOf(2), 24_000))
+        old.onEvent(LiveEvent.Failed(FailKind.NETWORK, "down"))
+        old.onEvent(LiveEvent.Audio(byteArrayOf(9), 24_000))
+        r.links[1].onEvent(LiveEvent.Audio(byteArrayOf(3), 24_000))
+        assertEquals(listOf<Byte>(2, 3), r.audioOrder())
+    }
+
+    @Test
+    fun aSecondGoAwayEndsTheFirstOldLinkFirst() {
+        // 切り替えの猶予のうちにまた切り替えるときは、前の古い接続を打ち切り、溜めた訳を先に流す
+        val r = Rig()
+        r.run(500, speech = true)
+        val first = r.links[0]
+        first.onEvent(LiveEvent.Ready)
+        first.onEvent(LiveEvent.GoAway(50.0))
+        r.run(500, speech = true)
+        val second = r.links[1]
+        second.onEvent(LiveEvent.Ready)
+        second.onEvent(LiveEvent.Audio(byteArrayOf(2), 24_000))
+        second.onEvent(LiveEvent.GoAway(50.0))
+        assertTrue(first.closed)
+        assertEquals(listOf<Byte>(2), r.audioOrder())
+        assertEquals(3, r.links.size)
+        // 2つめの切り替えでも、新しい接続の訳は古い接続が終わるまで待つ
+        r.links[2].onEvent(LiveEvent.Audio(byteArrayOf(4), 24_000))
+        second.onEvent(LiveEvent.Audio(byteArrayOf(3), 24_000))
+        second.onEvent(LiveEvent.Closed)
+        assertEquals(listOf<Byte>(2, 3, 4), r.audioOrder())
     }
 
     @Test

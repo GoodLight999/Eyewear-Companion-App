@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.util.Log
 import io.github.goodlight999.eyewear.core.AutoVolume
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 /**
@@ -28,6 +29,9 @@ class OnlinePlayer(
     private val track: AudioTrack
     private var boost: LoudnessEnhancer? = null
     private val writer: Thread
+    /** 片付けを頼まれたか。書き込みのスレッドが残っていれば、そのスレッドが抜けるときに片付ける。 */
+    private val releasing = AtomicBoolean(false)
+    private val freed = AtomicBoolean(false)
 
     init {
         val minBuf = AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
@@ -66,16 +70,21 @@ class OnlinePlayer(
             throw e
         }
         writer = thread(name = "online-player", isDaemon = true) {
-            while (running) {
-                val chunk = runCatching { queue.take() }.getOrNull() ?: break
-                if (!running || chunk.isEmpty()) break
-                applyVolume()
-                var off = 0
-                while (running && off < chunk.size) {
-                    val n = track.write(chunk, off, chunk.size - off)
-                    if (n <= 0) break
-                    off += n
+            try {
+                while (running) {
+                    val chunk = runCatching { queue.take() }.getOrNull() ?: break
+                    if (!running || chunk.isEmpty()) break
+                    applyVolume()
+                    var off = 0
+                    while (running && off < chunk.size) {
+                        val n = track.write(chunk, off, chunk.size - off)
+                        if (n <= 0) break
+                        off += n
+                    }
                 }
+            } finally {
+                // 片付けを頼まれたあとに抜けたなら、ここで片付ける（release が待ちきれなかったとき）
+                if (releasing.get()) free()
             }
         }
     }
@@ -103,6 +112,7 @@ class OnlinePlayer(
     val speaking: Boolean get() = SystemClock.elapsedRealtime() < playUntil + 200
 
     fun release() {
+        releasing.set(true)
         running = false
         queue.clear()
         queue.put(ByteArray(0))
@@ -113,9 +123,15 @@ class OnlinePlayer(
             runCatching { track.stop() }
             runCatching { writer.join(1000) }
         }
-        // 音を大きくする効果は、紐づく AudioTrack より先に解放する
+        // まだ抜けなければ、使っている最中に解放しない。書き込みのスレッドが抜けるときに片付ける
+        if (!writer.isAlive) free() else Log.w(TAG, "再生のスレッドが止まらないので、抜けたときに片付けます")
+    }
+
+    /** 効果と AudioTrack を1回だけ解放する。音を大きくする効果は、紐づく AudioTrack より先に解放する。 */
+    private fun free() {
+        if (!freed.compareAndSet(false, true)) return
         runCatching { boost?.release() }
-        if (!writer.isAlive) runCatching { track.release() } else Log.w(TAG, "再生のスレッドが止まらないので、AudioTrack の解放をあとに回します")
+        runCatching { track.release() }
     }
 
     companion object {

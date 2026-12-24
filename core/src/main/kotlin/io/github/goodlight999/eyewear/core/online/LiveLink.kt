@@ -48,6 +48,7 @@ class WebSocketLink(
     private var pendingAudioBytes = 0L
     private val ws: WebSocket
     private var readyTimer: ScheduledFuture<*>? = null
+    @Volatile private var closeTimer: ScheduledFuture<*>? = null
 
     init {
         val req = Request.Builder().url(protocol.url).apply {
@@ -135,6 +136,7 @@ class WebSocketLink(
             pending.clear()
         }
         readyTimer?.cancel(false)
+        closeTimer?.cancel(false)
         onEvent(e)
     }
 
@@ -164,7 +166,9 @@ class WebSocketLink(
             if (msg == null || !ready) ws.close(1000, "done") else ws.send(msg)
         }
         // 向こうが閉じ終わりを返さないときは待ちきれずに切る
-        timers.schedule({ if (synchronized(lock) { !ended }) { ws.cancel(); finish(LiveEvent.Closed) } }, closeWaitMs, TimeUnit.MILLISECONDS)
+        val t = timers.schedule({ if (synchronized(lock) { !ended }) { ws.cancel(); finish(LiveEvent.Closed) } }, closeWaitMs, TimeUnit.MILLISECONDS)
+        // 閉じ終わりがもう届いていれば、見張りは要らない（届いていなければ finish が取り消す）
+        if (synchronized(lock) { ended }) t.cancel(false) else closeTimer = t
     }
 
     override fun cancel() {
