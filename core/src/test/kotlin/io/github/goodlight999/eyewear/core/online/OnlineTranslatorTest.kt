@@ -257,6 +257,25 @@ class OnlineTranslatorTest {
     }
 
     @Test
+    fun aLinkOpenedLaterDuringTheGraceAlsoWaits() {
+        // 話し終えたあとに切り替えの予告が来て、猶予のうちにまた話し始めたとき、そこで開いた接続の訳も古い接続のあとに流す
+        val r = Rig()
+        r.run(500, speech = true)
+        val old = r.links[0]
+        old.onEvent(LiveEvent.Ready)
+        r.run(3_000, speech = false)
+        old.onEvent(LiveEvent.GoAway(50.0))
+        assertEquals(1, r.links.size)
+        r.run(500, speech = true)
+        assertEquals(2, r.links.size)
+        r.links[1].onEvent(LiveEvent.Audio(byteArrayOf(2), 24_000))
+        old.onEvent(LiveEvent.Audio(byteArrayOf(1), 24_000))
+        assertEquals(listOf<Byte>(1), r.audioOrder())
+        old.onEvent(LiveEvent.Closed)
+        assertEquals(listOf<Byte>(1, 2), r.audioOrder())
+    }
+
+    @Test
     fun afterAGoAwayTheNewLinkGetsNothingIfTheSpeakerStops() {
         val r = Rig()
         r.run(1_000, speech = true)

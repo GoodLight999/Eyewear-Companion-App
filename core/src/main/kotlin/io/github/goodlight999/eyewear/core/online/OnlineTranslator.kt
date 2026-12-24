@@ -301,6 +301,8 @@ class OnlineTranslator(
         var self: LiveLink? = null
         val l = factory.open { e -> onLinkEvent({ self }, e) }
         self = l
+        // 古い接続が訳の残りを出している（切り替えの猶予の）うちに開いた接続の訳も、古い接続のあとに流す
+        if (draining != null || replaying) holdFor = l
         sentSpeech = false
         // 新しい接続は、受け付けられるまで「まだ」として扱う（こちらから閉じた前の接続の受け付け時刻を引き継がない）
         readyAt = 0L
