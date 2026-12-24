@@ -34,7 +34,7 @@ class OnlinePlayer(
     private val catchUp = CatchUpSpeed(speed, maxSpeed)
     private var speedLogged = false
     /** AudioTrack に速さを伝える。受け付けなかった速さより上は求めず、下げるほうは何度でも試す。 */
-    private val speed = SpeedSetter(1f) { s ->
+    private val setter = SpeedSetter(1f) { s ->
         runCatching { track.playbackParams = PlaybackParams().setSpeed(s).setPitch(1f) }
             .onFailure { if (!speedLogged) { speedLogged = true; Log.w(TAG, "${s}倍の速さを受け付けませんでした", it) } }
             .isSuccess
@@ -105,7 +105,7 @@ class OnlinePlayer(
                         off += n
                         framesWritten += n / 2
                         queuedBytes.addAndGet(-n.toLong())
-                        playUntil = SystemClock.elapsedRealtime() + (backlogSec() * 1000 / speed.applied).toLong()
+                        playUntil = SystemClock.elapsedRealtime() + (backlogSec() * 1000 / setter.applied).toLong()
                     }
                     // 書けなかった残りは捨てたので、溜まりの数からも外す
                     if (off < chunk.size) queuedBytes.addAndGet(-(chunk.size - off).toLong())
@@ -139,7 +139,7 @@ class OnlinePlayer(
     /** 決めた速さを AudioTrack に伝える（声の高さは変えない）。ふだんの速さと最大の速さに着いたときはすぐ伝える。 */
     private fun applySpeed() {
         val r = catchUp.rate
-        speed.request(r, SystemClock.elapsedRealtime(), exact = r == catchUp.base || r == catchUp.max)
+        setter.request(r, SystemClock.elapsedRealtime(), exact = r == catchUp.base || r == catchUp.max)
     }
 
     /** 訳の声を足す（複数の接続のスレッドから呼ばれても1つずつ）。 */
