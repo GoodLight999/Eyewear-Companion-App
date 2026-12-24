@@ -326,6 +326,9 @@ private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
             )
             NumberField("書き起こしのスレッド数", settings.asrThreads) { settings.asrThreads = it.coerceIn(1, 8) }
             NumberField("翻訳のスレッド数", settings.llmThreads) { settings.llmThreads = it.coerceIn(1, 8) }
+            Toggle("翻訳を止めたら翻訳のモデルをメモリから外す（次に始めるとき読み込みに数秒かかる）", settings.releaseTranslateModelsOnStop) {
+                settings.releaseTranslateModelsOnStop = it
+            }
             NumberField("エージェント用モデルを外すまでの分（0で外さない）", settings.unloadAgentAsrAfterMin) {
                 settings.unloadAgentAsrAfterMin = it.coerceAtLeast(0)
             }
