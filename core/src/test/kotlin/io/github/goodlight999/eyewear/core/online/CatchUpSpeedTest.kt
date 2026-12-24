@@ -73,7 +73,19 @@ class CatchUpSpeedTest {
         s.request(1.2f, 0, exact = true)
         assertEquals(2.0f, s.applied)
         refuse = false
+        // 受け付けなかった速さは、1秒たつまで試し直さない
         s.request(1.2f, 300, exact = true)
+        assertEquals(2.0f, s.applied)
+        s.request(1.2f, 1_000, exact = true)
         assertEquals(1.2f, s.applied)
+    }
+
+    @Test
+    fun aSpeedThatIsNeverAcceptedIsTriedAtMostOnceASecond() {
+        var calls = 0
+        val s = SpeedSetter(1.0f) { calls++; false }
+        for (t in 0L until 5_000L step 100) s.request(0.8f, t, exact = true)
+        assertEquals(5, calls)
+        assertEquals(1.0f, s.applied)
     }
 }

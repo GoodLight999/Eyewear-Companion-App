@@ -74,7 +74,6 @@ class OnlinePlayer(
         // 既定では、溜め（約0.5秒）が満ちるまで鳴り始めない。訳の声は届いたらすぐ鳴らしたいので、約40ミリ秒で鳴り始める
         runCatching { track.setStartThresholdInFrames(START_FRAMES) }
             .onFailure { Log.w(TAG, "鳴り始めの量を変えられませんでした", it) }
-        applySpeed()
         runCatching { boost = LoudnessEnhancer(track.audioSessionId) }
         try {
             track.play()
@@ -84,13 +83,15 @@ class OnlinePlayer(
             runCatching { track.release() }
             throw e
         }
+        // 速さは鳴らし始めてから伝える（止まっているあいだの速さを受け付けない端末があっても、上限にしてしまわない）
+        applySpeed()
         writer = thread(name = "online-player", isDaemon = true) {
             try {
                 while (running) {
                     val chunk = runCatching { queue.take() }.getOrNull() ?: break
                     if (!running || chunk.isEmpty()) break
                     // 前の訳が鳴り終わってから届いた訳は、ふだんの速さから鳴らす（速いまま始めない）
-                    if (inTrackFrames() == 0L) catchUp.reset()
+                    if (inTrackFrames() <= IDLE_FRAMES || SystemClock.elapsedRealtime() >= playUntil) catchUp.reset()
                     applyVolume()
                     var off = 0
                     while (running && off < chunk.size) {
@@ -123,10 +124,15 @@ class OnlinePlayer(
         }
     }
 
-    /** AudioTrack に渡したが、まだ鳴っていない音（フレーム）。再生位置は32ビットで一周するので、差も32ビットで取る。 */
+    /**
+     * AudioTrack に渡したが、まだ鳴っていない音（フレーム）。再生位置は32ビットで一周するので、差は符号つき32ビットで取り、
+     * 再生位置が書いた量を少し追い越して見えても負にせず0にする。AudioTrack の溜めより大きくはならない。
+     */
     private fun inTrackFrames(): Long {
-        val played = runCatching { track.playbackHeadPosition.toLong() and MASK32 }.getOrNull() ?: return 0
-        return ((framesWritten and MASK32) - played) and MASK32
+        val played = runCatching { track.playbackHeadPosition }.getOrNull() ?: return 0
+        val diff = (framesWritten.toInt() - played).coerceAtLeast(0).toLong()
+        val cap = runCatching { track.bufferSizeInFrames.toLong() }.getOrDefault(diff)
+        return minOf(diff, cap)
     }
 
     /** 溜まっている音（等倍の秒）。まだ渡していない音（手元の残りを含む）と、渡したがまだ鳴っていない音。 */
@@ -182,6 +188,7 @@ class OnlinePlayer(
         private const val START_FRAMES = 960
         /** 一度に渡す音の上限（24kHz で約0.1秒）。そのたびに速さを決め直す。 */
         private const val BLOCK_BYTES = 4_800
-        private const val MASK32 = 0xffffffffL
+        /** これより少ない未再生の音は、鳴り終わったとみなす（24kHz で約50ミリ秒）。 */
+        private const val IDLE_FRAMES = 1_200L
     }
 }

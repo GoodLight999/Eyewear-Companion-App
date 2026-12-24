@@ -36,7 +36,7 @@ data class GateParams(
  * あきらめたとき（鍵が違う・上限・何度も繋がらない）は [LiveEvent.Failed] を1回だけ出す。
  *
  * listener は、マイクのスレッド・接続のスレッド・予約のスレッドなど、いくつかのスレッドから呼ばれる。
- * 鍵を持ったまま呼ぶことはない。訳（声・文字・区切り）は接続の切り替えをまたいでも届いた順に1つずつ呼ぶが、
+ * 状態の鍵（lock）を持ったまま呼ぶことはない（訳の順番を守る鍵 outLock だけは持ったまま呼ぶ）。訳（声・文字・区切り）は接続の切り替えをまたいでも届いた順に1つずつ呼ぶが、
  * 知らせ（[LiveEvent.Notice]）は訳と前後することがある。
  * 止めたあとも、送った分の訳は届けば流す（止めた側で使わないなら捨てる）。
  */
@@ -100,10 +100,8 @@ class OnlineTranslator(
 
     /** 溜めた訳を流しているあいだは真。そのあいだに届いた新しい接続の訳も溜めて、順番を守る。 */
     private var replaying = false
-    /** 切り替えのときに開いた新しい接続。止めたあと（link が空でも）この接続の訳は溜めの順番を守る。 */
-    private var holdFor: LiveLink? = null
-    /** 切り替えを終えた古い接続。打ち切ったあとに遅れて届いた訳は流さない（新しい接続の訳と混ぜない）。 */
-    private var retired: LiveLink? = null
+    /** 切り替えを終えた古い接続（直近の数本）。打ち切ったあとに遅れて届いた訳は流さない（新しい接続の訳と混ぜない）。 */
+    private val retired = ArrayDeque<LiveLink>()
     private val ring = ArrayDeque<Frame>()
     private var ringMs = 0.0
     private val upsampler = if (protocol.inputRate == 24_000) Upsampler16to24() else null
@@ -306,8 +304,6 @@ class OnlineTranslator(
         var self: LiveLink? = null
         val l = factory.open { e -> onLinkEvent({ self }, e) }
         self = l
-        // 古い接続が訳の残りを出している（切り替えの猶予の）うちに開いた接続の訳も、古い接続のあとに流す
-        if (draining != null || replaying) holdFor = l
         sentSpeech = false
         // 新しい接続は、受け付けられるまで「まだ」として扱う（こちらから閉じた前の接続の受け付け時刻を引き継がない）
         readyAt = 0L
@@ -322,8 +318,9 @@ class OnlineTranslator(
             synchronized(outLock) {
                 val hold = synchronized(lock) {
                     when {
-                        from != null && from === retired -> null
-                        from != null && from === holdFor && (draining != null || replaying) -> { held += e; true }
+                        from != null && retired.any { it === from } -> null
+                        // 古い接続が訳の残りを出しているあいだは、古い接続以外の訳はすべて溜める（猶予のうちに開き直した接続も、止めたあとも）
+                        from != null && from !== draining && (draining != null || replaying) -> { held += e; true }
                         else -> false
                     }
                 }
@@ -335,7 +332,6 @@ class OnlineTranslator(
         }
         when (e) {
             LiveEvent.Ready -> synchronized(lock) { if (from === link) readyAt = clock() }
-            is LiveEvent.Audio -> usage.addOutput(e.pcm.size, e.sampleRate)
             is LiveEvent.GoAway -> {
                 // 前の切り替えが終わらないうちにまた切り替えるときは、前の古い接続を打ち切り、溜めた訳を先に流す
                 val prev = synchronized(lock) { draining.takeIf { !stopped && from != null && from === link } }
@@ -360,7 +356,6 @@ class OnlineTranslator(
                     // 古い接続に話し終わりを渡したので、新しい接続には次の話し声から送る（話し続けていればすぐ送り始める）
                     state = if (link != null && wasStreaming) State.HOLDING else State.IDLE
                     draining = from
-                    holdFor = link
                     // 待ってから打ち切る（予約できなければすぐ。鍵の外で行う）
                     if (runCatching { scheduler.schedule({ endDraining(from) }, OLD_LINK_GRACE_MS, TimeUnit.MILLISECONDS) }.isFailure) now = from
                 }
@@ -369,15 +364,17 @@ class OnlineTranslator(
                 return
             }
             LiveEvent.IdleClosed, LiveEvent.Closed -> {
-                if (from != null && from !== link) { releaseHeld(from); return }
-                synchronized(lock) {
-                    if (from === link) {
+                // いまの接続かどうかは鍵の中で読む。古い接続なら、鍵の外で溜めた訳を流す
+                val current = synchronized(lock) {
+                    if (from == null || from !== link) false else {
                         link = null; state = State.IDLE; chunker.reset()
                         // 繋がってしばらく安定していた接続がきれいに終わったなら、それまでの失敗は数えない
                         if (readyAt != 0L && clock() - readyAt >= params.stableMs) failures = 0
                         readyAt = 0L
+                        true
                     }
                 }
+                if (!current && from != null) { releaseHeld(from); return }
                 if (e == LiveEvent.Closed) return
             }
             is LiveEvent.Failed -> {
@@ -421,12 +418,13 @@ class OnlineTranslator(
         releaseHeld(old)
     }
 
-    /** 古い接続が終わったので、溜めておいた新しい接続の訳を順に流す。鍵を持たずに呼ぶ（listener を鍵の中で呼ばない）。 */
+    /** 古い接続が終わったので、溜めておいた新しい接続の訳を順に流す。状態の鍵（lock）を持たずに呼ぶ（listener は outLock だけ持って呼ぶ）。 */
     private fun releaseHeld(old: LiveLink) = synchronized(outLock) {
         synchronized(lock) {
             if (draining !== old) return
             draining = null
-            retired = old
+            retired.addLast(old)
+            while (retired.size > MAX_RETIRED) retired.removeFirst()
             replaying = true
         }
         // 流しているあいだに新しい接続から届いた訳も held に溜まるので、空になるまで順に流す
@@ -461,6 +459,8 @@ class OnlineTranslator(
 
     companion object {
         const val OLD_LINK_GRACE_MS = 5_000L
+        /** 遅れて届いた訳を流さない古い接続を、直近いくつまで覚えておくか。 */
+        private const val MAX_RETIRED = 4
         /** 無料枠の上限に近づいた知らせを出したあと、上限のこの割合まで下がったら、また知らせられるようにする。 */
         const val WARN_RESET_RATIO = 0.5
         /**

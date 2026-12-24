@@ -298,6 +298,48 @@ class OnlineTranslatorTest {
     }
 
     @Test
+    fun aLinkReopenedDuringTheGraceStillWaitsBehindTheOldLink() {
+        // 猶予のうちに新しい接続が失敗して開き直しても、どちらの訳も古い接続のあとに流す
+        val r = Rig()
+        r.run(500, speech = true)
+        val old = r.links[0]
+        old.onEvent(LiveEvent.Ready)
+        old.onEvent(LiveEvent.GoAway(50.0))
+        val b = r.links[1]
+        b.onEvent(LiveEvent.Audio(byteArrayOf(2), 24_000))
+        b.onEvent(LiveEvent.Failed(FailKind.NETWORK, "down"))
+        r.now += 2_000
+        r.run(500, speech = true)
+        val c = r.links.last()
+        assertTrue(c !== b)
+        b.onEvent(LiveEvent.Audio(byteArrayOf(3), 24_000))
+        c.onEvent(LiveEvent.Audio(byteArrayOf(4), 24_000))
+        old.onEvent(LiveEvent.Audio(byteArrayOf(1), 24_000))
+        assertEquals(listOf<Byte>(1), r.audioOrder())
+        old.onEvent(LiveEvent.Closed)
+        assertEquals(listOf<Byte>(1, 2, 3, 4), r.audioOrder())
+    }
+
+    @Test
+    fun anEarlierRetiredLinkStaysSilentAfterALaterOneRetires() {
+        // 切り替えが続いても、前に打ち切った古い接続の遅れた訳は流さない
+        val r = Rig()
+        r.run(500, speech = true)
+        val a = r.links[0]
+        a.onEvent(LiveEvent.Ready)
+        a.onEvent(LiveEvent.GoAway(50.0))
+        r.run(500, speech = true)
+        val b = r.links[1]
+        b.onEvent(LiveEvent.Ready)
+        b.onEvent(LiveEvent.GoAway(50.0))
+        b.onEvent(LiveEvent.Closed)
+        a.onEvent(LiveEvent.Audio(byteArrayOf(9), 24_000))
+        b.onEvent(LiveEvent.Audio(byteArrayOf(8), 24_000))
+        r.links[2].onEvent(LiveEvent.Audio(byteArrayOf(5), 24_000))
+        assertEquals(listOf<Byte>(5), r.audioOrder())
+    }
+
+    @Test
     fun afterAGoAwayTheNewLinkGetsNothingIfTheSpeakerStops() {
         val r = Rig()
         r.run(1_000, speech = true)

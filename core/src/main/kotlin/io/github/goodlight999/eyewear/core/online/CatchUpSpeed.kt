@@ -43,12 +43,13 @@ class CatchUpSpeed(
 
 /**
  * 決めた速さを再生側（AudioTrack など）に伝える。少しの違いや短い間隔では伝えない（伝えるたびに音が乱れないように）。
- * 受け付けなかった速さより上は、それ以降求めない。下げるほうは、受け付けなくても次の間隔でまた試す（速いまま戻れなくならないように）。
+ * 受け付けなかった速さより上は、それ以降求めない。下げるほうは、受け付けなくても [retryMs] たったらまた試す（速いまま戻れなくならないように）。
  */
 class SpeedSetter(
     initial: Float = 1f,
     private val minStep: Float = MIN_STEP,
     private val minIntervalMs: Long = MIN_INTERVAL_MS,
+    private val retryMs: Long = RETRY_MS,
     private val set: (Float) -> Boolean,
 ) {
     /** いま再生側に設定されている速さ。 */
@@ -60,6 +61,8 @@ class SpeedSetter(
         private set
 
     private var lastAt: Long? = null
+    private var failedTarget: Float? = null
+    private var failedAt = 0L
 
     /** 速さ [s] を求める。[exact] なら、少しの違いでも間隔が短くても伝える（ふだんの速さや最大の速さに着いたとき）。 */
     fun request(s: Float, nowMs: Long, exact: Boolean = false) {
@@ -68,10 +71,15 @@ class SpeedSetter(
         if (diff < 1e-4f) return
         val last = lastAt
         if (!exact && (diff < minStep || (last != null && nowMs - last < minIntervalMs))) return
+        // 受け付けなかったのと同じ速さは、[retryMs] たつまで試し直さない（[exact] でも）
+        if (failedTarget == t && nowMs - failedAt < retryMs) return
         if (set(t)) {
             applied = t
-        } else if (t > applied) {
-            cap = applied
+            failedTarget = null
+        } else {
+            if (t > applied) cap = applied
+            failedTarget = t
+            failedAt = nowMs
         }
         lastAt = nowMs
     }
@@ -81,5 +89,7 @@ class SpeedSetter(
         const val MIN_STEP = 0.05f
         /** 伝える間隔の下限（ミリ秒）。 */
         const val MIN_INTERVAL_MS = 250L
+        /** 受け付けなかった速さを、また試すまでの間（ミリ秒）。 */
+        const val RETRY_MS = 1_000L
     }
 }
