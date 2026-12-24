@@ -43,7 +43,8 @@ class WebSocketLink(
     private var ready = false
     private var ended = false
     private var closing = false
-    private val pending = ArrayDeque<String>()
+    /** 受け付けられる前に送ろうとした文面と、そのうちの音の長さ（バイト）。 */
+    private val pending = ArrayDeque<Pair<String, Int>>()
     private var pendingAudioBytes = 0L
     private val ws: WebSocket
     private var readyTimer: ScheduledFuture<*>? = null
@@ -109,7 +110,7 @@ class WebSocketLink(
                     val first = synchronized(lock) {
                         if (ready || ended) false else {
                             ready = true
-                            while (pending.isNotEmpty()) ws.send(pending.removeFirst())
+                            while (pending.isNotEmpty()) ws.send(pending.removeFirst().first)
                             pendingAudioBytes = 0
                             true
                         }
@@ -121,7 +122,8 @@ class WebSocketLink(
                     ws.close(1000, null)
                     finish(if (closing) e else LiveEvent.Failed(FailKind.SERVER, "向こうがセッションを閉じました"))
                 }
-                else -> onEvent(e)
+                // 終わったあとに届いた訳などは流さない
+                else -> if (!synchronized(lock) { ended }) onEvent(e)
             }
         }
     }
@@ -140,13 +142,12 @@ class WebSocketLink(
         synchronized(lock) {
             if (ended || closing) return
             if (ready) { ws.send(msg); return }
-            pending.addLast(msg)
+            pending.addLast(msg to audioBytes)
             pendingAudioBytes += audioBytes
             // 繋がるまでにためるのは、送り直す溜めの上限＋受け付けを待つ最長の時間まで（古いものから捨てる）
             val limit = protocol.inputRate * 2L * (OnlineTranslator.MAX_RING_MS / 1000 + 25)
             while (pendingAudioBytes > limit && pending.size > 1) {
-                val dropped = pending.removeFirst()
-                pendingAudioBytes -= dropped.length * 3L / 4
+                pendingAudioBytes -= pending.removeFirst().second
             }
         }
     }
@@ -160,11 +161,7 @@ class WebSocketLink(
         synchronized(lock) {
             if (ended || closing) return
             closing = true
-            if (msg == null || !ready) {
-                ws.close(1000, "done")
-                return
-            }
-            ws.send(msg)
+            if (msg == null || !ready) ws.close(1000, "done") else ws.send(msg)
         }
         // 向こうが閉じ終わりを返さないときは待ちきれずに切る
         timers.schedule({ if (synchronized(lock) { !ended }) { ws.cancel(); finish(LiveEvent.Closed) } }, closeWaitMs, TimeUnit.MILLISECONDS)

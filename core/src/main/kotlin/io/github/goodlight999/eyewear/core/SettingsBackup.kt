@@ -55,6 +55,7 @@ object SettingsBackup {
             ?: throw BadFile("JSON として読めませんでした")
         if (root.get("format")?.takeIf { it.isJsonPrimitive }?.asString != FORMAT) throw BadFile("このアプリの設定ファイルではありません")
         val version = root.get("version")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asInt ?: 0
+        if (version < 1) throw BadFile("このアプリの設定ファイルではありません（版の番号がありません）")
         if (version > VERSION) throw BadFile("新しい版のアプリで書き出したファイルです。アプリを新しくしてから読み込んでください")
         val out = LinkedHashMap<String, Any>()
         var skipped = 0
@@ -77,7 +78,7 @@ object SettingsBackup {
             "b" -> v.asJsonPrimitive.takeIf { it.isBoolean }?.asBoolean
             "i" -> v.asJsonPrimitive.takeIf { it.isNumber }?.asNumber?.toString()?.toIntOrNull()
             "l" -> v.asJsonPrimitive.takeIf { it.isNumber }?.asNumber?.toString()?.toLongOrNull()
-            "f" -> v.asJsonPrimitive.takeIf { it.isNumber }?.asFloat
+            "f" -> v.asJsonPrimitive.takeIf { it.isNumber }?.asFloat?.takeIf { it.isFinite() }
             "ss" -> v.takeIf { it.isJsonArray }?.asJsonArray?.mapNotNull { x -> (x as? JsonPrimitive)?.takeIf { it.isString }?.asString }?.toSet()
             else -> null
         }

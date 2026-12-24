@@ -28,7 +28,9 @@ class SecretStore(context: Context) : KeyVault {
     /** 保存してあり、しかも読めるか（端末の鍵が失われると、保存した文字列があっても読めない）。 */
     override fun has(name: String): Boolean = get(name) != null
 
-    override fun get(name: String): String? {
+    override fun get(name: String): String? = synchronized(LOCK) { read(name) }
+
+    private fun read(name: String): String? {
         val stored = p.getString(name, null) ?: return null
         return runCatching {
             val raw = Base64.decode(stored, Base64.NO_WRAP)
@@ -47,7 +49,10 @@ class SecretStore(context: Context) : KeyVault {
      * それでもだめで、しかも保存済みのほかのキーもどれも読めない（鍵が本当に壊れている）ときだけ、鍵を作り直して保存し、
      * 読めなくなった古いキーを消して [PutResult.KEY_RESET] を返す。ほかのキーが読めるうちは鍵を消さない。
      */
-    override fun put(name: String, value: String?): PutResult {
+    // 鍵を作る・作り直すのが重ならないように、読み書きは1つずつ（アプリの中で SecretStore はいくつも作られる）
+    override fun put(name: String, value: String?): PutResult = synchronized(LOCK) { write(name, value) }
+
+    private fun write(name: String, value: String?): PutResult {
         if (value.isNullOrBlank()) {
             p.edit().remove(name).apply()
             return PutResult.OK
@@ -63,7 +68,7 @@ class SecretStore(context: Context) : KeyVault {
             return PutResult.OK
         }
         val others = p.all.keys.filter { it != name }
-        if (others.any { get(it) != null }) return PutResult.FAILED
+        if (others.any { read(it) != null }) return PutResult.FAILED
         runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(ALIAS) }
         val enc = runCatching { encrypt() }.getOrNull() ?: return PutResult.FAILED
         p.edit().apply { others.forEach { remove(it) } }.putString(name, enc).apply()
@@ -85,6 +90,7 @@ class SecretStore(context: Context) : KeyVault {
     }
 
     companion object {
+        private val LOCK = Any()
         private const val ALIAS = "eyewear-api-keys"
         private const val TRANSFORM = "AES/GCM/NoPadding"
         private const val IV_BYTES = 12

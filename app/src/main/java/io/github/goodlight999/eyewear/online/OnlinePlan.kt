@@ -4,6 +4,7 @@ import io.github.goodlight999.eyewear.ApiKeys
 import io.github.goodlight999.eyewear.Settings
 import io.github.goodlight999.eyewear.TranslateEngine
 import io.github.goodlight999.eyewear.VoiceMode
+import io.github.goodlight999.eyewear.core.Languages
 import io.github.goodlight999.eyewear.core.PlamoPrompt
 import io.github.goodlight999.eyewear.core.online.GateParams
 import io.github.goodlight999.eyewear.core.online.GeminiLiveProtocol
@@ -35,6 +36,11 @@ class OnlinePlan(
             }
             val key = s.apiKey(keyName)
                 ?: return Result.failure(IllegalStateException("${keyLabel(keyName)}が入っていません（設定の「翻訳」から入れてください）"))
+            if (provider == OnlineProvider.OPENAI && OpenAiTranslateProtocol.openAiLang(s.targetLang) !in OpenAiTranslateProtocol.OUTPUT_LANGS) {
+                return Result.failure(
+                    IllegalStateException("OpenAI は「${Languages.byPlamo(s.targetLang).label}」へは訳せません（訳せるのは13言語）。訳す先か翻訳のしかたを変えてください"),
+                )
+            }
             val protocol: LiveProtocol = when (provider) {
                 OnlineProvider.GEMINI -> GeminiLiveProtocol(key)
                 OnlineProvider.OPENAI -> OpenAiTranslateProtocol(key)

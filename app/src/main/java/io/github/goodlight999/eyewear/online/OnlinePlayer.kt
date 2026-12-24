@@ -89,7 +89,8 @@ class OnlinePlayer(
         }
     }
 
-    /** 訳の声を足す。 */
+    /** 訳の声を足す（複数の接続のスレッドから呼ばれても、鳴り終わりの見込みが崩れないように1つずつ）。 */
+    @Synchronized
     fun write(pcm: ByteArray) {
         if (!running || pcm.isEmpty()) return
         val now = SystemClock.elapsedRealtime()
@@ -107,8 +108,14 @@ class OnlinePlayer(
         queue.put(ByteArray(0))
         runCatching { track.pause(); track.flush() }
         runCatching { writer.join(500) }
-        runCatching { track.release() }
+        // まだ書き込みの途中で止まっていれば、止めて抜けさせてから片付ける（使っている最中に解放しない）
+        if (writer.isAlive) {
+            runCatching { track.stop() }
+            runCatching { writer.join(1000) }
+        }
+        // 音を大きくする効果は、紐づく AudioTrack より先に解放する
         runCatching { boost?.release() }
+        if (!writer.isAlive) runCatching { track.release() } else Log.w(TAG, "再生のスレッドが止まらないので、AudioTrack の解放をあとに回します")
     }
 
     companion object {

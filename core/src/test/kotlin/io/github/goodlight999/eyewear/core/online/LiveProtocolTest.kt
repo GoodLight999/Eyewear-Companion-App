@@ -125,6 +125,9 @@ class LiveProtocolTest {
         assertEquals(LiveEvent.TranslatedText("やあ"), p.parse("""{"type":"session.output_transcript.delta","delta":"やあ"}""").single())
         val b = Base64.getEncoder().encodeToString(byteArrayOf(1, 2))
         assertEquals(listOf<Byte>(1, 2), assertIs<LiveEvent.Audio>(p.parse("""{"type":"session.output_audio.delta","delta":"$b"}""").single()).pcm.toList())
+        // 接続を保つための全くの無音（すべて0）は流さない
+        val zeros = Base64.getEncoder().encodeToString(ByteArray(19_200))
+        assertTrue(p.parse("""{"type":"session.output_audio.delta","delta":"$zeros"}""").isEmpty())
         assertEquals(LiveEvent.Closed, p.parse("""{"type":"session.closed"}""").single())
         assertEquals(FailKind.QUOTA, assertIs<LiveEvent.Failed>(p.parse("""{"type":"error","error":{"type":"invalid_request_error","code":"insufficient_quota","message":"x"}}""").single()).kind)
         assertEquals(FailKind.AUTH, assertIs<LiveEvent.Failed>(p.parse("""{"type":"error","error":{"code":"invalid_api_key","message":"x"}}""").single()).kind)

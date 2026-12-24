@@ -83,6 +83,10 @@ class OnlineTranslator(
     private var warmAt = 0L
     /** いまの接続に話し声を送った。 */
     private var sentSpeech = false
+    /** 終わりの予告を受けて、訳の残りを受け取っている古い接続。 */
+    private var draining: LiveLink? = null
+    /** 古い接続が訳し終えるまで、新しい接続から届いた訳を溜めておく（2つの接続の訳の声が混ざらないように）。 */
+    private val held = ArrayList<LiveEvent>()
     private val ring = ArrayDeque<Frame>()
     private var ringMs = 0.0
     private val upsampler = if (protocol.inputRate == 24_000) Upsampler16to24() else null
@@ -249,6 +253,8 @@ class OnlineTranslator(
                 warned = true
                 notify(LiveEvent.Notice("無料枠の上限（1分あたり${limit}トークン）に近づいています（いま約${tpm}）"))
             }
+            // 十分に下がったら、また近づいたときに知らせられるようにする
+            if (warned && tpm < limit * WARN_RESET_RATIO) warned = false
             if (tpm >= limit * params.pauseRatio) {
                 if (!pausedForQuota) {
                     pausedForQuota = true
@@ -292,6 +298,14 @@ class OnlineTranslator(
     private fun onLinkEvent(who: () -> LiveLink?, e: LiveEvent) {
         // 接続を作っている最中に知らせが届いたときも、作り終えてから読む（feed は鍵を持ったまま接続を作る）
         val from = synchronized(lock) { who() }
+        // 古い接続が訳の残りを出しているあいだは、新しい接続の訳を溜めておき、古い接続を閉じてから流す
+        if (e is LiveEvent.Audio || e is LiveEvent.SourceText || e is LiveEvent.TranslatedText || e == LiveEvent.TurnComplete) {
+            val hold = synchronized(lock) { (from != null && from === link && draining != null).also { if (it) held += e } }
+            if (hold) {
+                if (e is LiveEvent.Audio) usage.addOutput(e.pcm.size, e.sampleRate)
+                return
+            }
+        }
         when (e) {
             LiveEvent.Ready -> synchronized(lock) { if (from === link) readyAt = clock() }
             is LiveEvent.Audio -> usage.addOutput(e.pcm.size, e.sampleRate)
@@ -308,17 +322,21 @@ class OnlineTranslator(
                     }
                     // 受け付け済みの古い接続に渡した音は届いている。新しい接続が切れても送り直さない
                     if (readyAt != 0L) for (f in ring) f.delivered = false
-                    link = if (state == State.STREAMING) openLinkSafely() else null
+                    val wasStreaming = state == State.STREAMING
+                    link = if (wasStreaming) openLinkSafely() else null
                     // 新しい接続は、受け付けられるまで「まだ」として扱う
                     readyAt = 0L
-                    if (link == null) state = State.IDLE
-                    runCatching { scheduler.schedule({ from.close() }, OLD_LINK_GRACE_MS, TimeUnit.MILLISECONDS) }
-                        .onFailure { from.close() }
+                    // 古い接続に話し終わりを渡したので、新しい接続には次の話し声から送る（話し続けていればすぐ送り始める）
+                    state = if (link != null && wasStreaming) State.HOLDING else State.IDLE
+                    draining = from
+                    runCatching { scheduler.schedule({ from.close(); releaseHeld(from) }, OLD_LINK_GRACE_MS, TimeUnit.MILLISECONDS) }
+                        .onFailure { from.close(); releaseHeld(from) }
                 }
                 listener(LiveEvent.Notice("接続の切り替え（向こうの都合）"))
                 return
             }
             LiveEvent.IdleClosed, LiveEvent.Closed -> {
+                if (from != null && from !== link) { releaseHeld(from); return }
                 synchronized(lock) {
                     if (from === link) {
                         link = null; state = State.IDLE; chunker.reset()
@@ -332,7 +350,7 @@ class OnlineTranslator(
             is LiveEvent.Failed -> {
                 val giveUp = synchronized(lock) {
                     if (stopped) return
-                    if (from !== link) return // 古い接続の失敗は気にしない
+                    if (from !== link) { if (from != null) releaseHeld(from); return } // 古い接続の失敗は気にしない（溜めた訳は流す）
                     val wasStreaming = state == State.STREAMING
                     link = null
                     state = State.IDLE
@@ -362,6 +380,16 @@ class OnlineTranslator(
         listener(e)
     }
 
+    /** 古い接続が終わったので、溜めておいた新しい接続の訳を順に流す。 */
+    private fun releaseHeld(old: LiveLink) {
+        val out = synchronized(lock) {
+            if (draining !== old) return
+            draining = null
+            ArrayList(held).also { held.clear() }
+        }
+        for (e in out) listener(e)
+    }
+
     /** 届いたか分からない直近の音を、次の接続でもう一度送れるようにする。 */
     private fun replayRing() {
         // 実際に送った音だけを送り直す（送らないと決めた無音は、次の接続でも送らない）
@@ -385,6 +413,8 @@ class OnlineTranslator(
 
     companion object {
         const val OLD_LINK_GRACE_MS = 5_000L
+        /** 無料枠の上限に近づいた知らせを出したあと、上限のこの割合まで下がったら、また知らせられるようにする。 */
+        const val WARN_RESET_RATIO = 0.5
         /**
          * 繋ぎ直しを待つあいだや、受け付けられる前の接続に話し声を送ったあとに溜めておく最長の音。
          * 繋ぎ直しは最長8秒待ち、受け付けられない接続の失敗が分かるまでは最長約20秒かかるので、それより長くする

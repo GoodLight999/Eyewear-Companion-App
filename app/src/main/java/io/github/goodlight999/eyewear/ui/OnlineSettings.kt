@@ -236,6 +236,8 @@ internal fun validKey(s: String): Boolean {
     if (s.length % 2 == 0 && s.substring(0, half) == s.substring(half)) return false
     // Gemini のキー（AIza で始まる39字）より長く、2つ目の AIza があれば、キーが2つつながっている
     if (s.startsWith("AIza") && s.length > GEMINI_KEY_LENGTH && s.indexOf("AIza", 1) >= 0) return false
+    // 39字より長く、後ろの39字が Gemini のキーの形（別のキーの後ろに Gemini のキーがつながった）
+    if (s.length > GEMINI_KEY_LENGTH && s.takeLast(GEMINI_KEY_LENGTH).startsWith("AIza")) return false
     // OpenAI のキーの頭が、先頭のほかにもある
     if (OPENAI_PREFIXES.any { s.indexOf(it, 1) >= 0 }) return false
     return true

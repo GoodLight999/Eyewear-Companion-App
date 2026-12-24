@@ -34,6 +34,8 @@ class SettingsBackupTest {
         assertFailsWith<SettingsBackup.BadFile> { SettingsBackup.decode("not json") }
         assertFailsWith<SettingsBackup.BadFile> { SettingsBackup.decode("""{"format":"other","settings":{}}""") }
         assertFailsWith<SettingsBackup.BadFile> { SettingsBackup.decode("""{"format":"eyewear-companion-settings","version":99}""") }
+        assertFailsWith<SettingsBackup.BadFile> { SettingsBackup.decode("""{"format":"eyewear-companion-settings","settings":{}}""") }
+        assertFailsWith<SettingsBackup.BadFile> { SettingsBackup.decode("""{"format":"eyewear-companion-settings","version":0,"settings":{}}""") }
     }
 
     @Test fun badEntriesAreSkippedAndCounted() {
@@ -42,11 +44,12 @@ class SettingsBackupTest {
               "ok":{"t":"i","v":3},
               "wrongType":{"t":"i","v":"three"},
               "bad name!":{"t":"s","v":"x"},
-              "unknown":{"t":"zz","v":1}
+              "unknown":{"t":"zz","v":1},
+              "huge":{"t":"f","v":1e500}
             },"apiKeys":{"k":"","j":123}}
         """.trimIndent()
         val p = SettingsBackup.decode(text)
         assertEquals(mapOf<String, Any>("ok" to 3), p.settings)
-        assertEquals(5, p.skipped)
+        assertEquals(6, p.skipped)
     }
 }

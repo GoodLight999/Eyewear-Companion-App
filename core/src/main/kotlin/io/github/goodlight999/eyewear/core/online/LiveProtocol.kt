@@ -263,8 +263,9 @@ class OpenAiTranslateProtocol(
             if (cfg.sourceTranscript) {
                 add("transcription", JsonObject().apply { addProperty("model", TRANSCRIBE_MODEL) })
             }
-            // メガネのマイクは口元に近い
-            add("noise_reduction", JsonObject().apply { addProperty("type", "near_field") })
+            // 拾いたいのは装着者ではなく、離れたところにいる相手の声。near_field は口元のマイク（ヘッドセットなど）向けで、
+            // 離れた声を雑音として抑えるおそれがあるので far_field にする（公式の説明: far_field はノートPCや会議室のマイク向け）
+            add("noise_reduction", JsonObject().apply { addProperty("type", "far_field") })
         }
         val audio = JsonObject().apply {
             add("input", input)
@@ -291,9 +292,11 @@ class OpenAiTranslateProtocol(
             "session.updated" -> listOf(LiveEvent.Ready)
             "session.input_transcript.delta" -> o.str("delta")?.takeIf { it.isNotEmpty() }?.let { listOf(LiveEvent.SourceText(it)) }.orEmpty()
             "session.output_transcript.delta" -> o.str("delta")?.takeIf { it.isNotEmpty() }?.let { listOf(LiveEvent.TranslatedText(it)) }.orEmpty()
+            // 訳がないあいだも、接続を保つための全くの無音（すべて0）が届くので、それは流さない
+            // （流すと再生が遅れていき、騒音の測りも止まる。訳の声の中の間には0でない音が混ざるので削らない）
             "session.output_audio.delta" -> o.str("delta")
                 ?.let { runCatching { Base64.getDecoder().decode(it) }.getOrNull() }
-                ?.takeIf { it.isNotEmpty() }?.let { listOf(LiveEvent.Audio(it, OUTPUT_RATE)) }.orEmpty()
+                ?.takeIf { it.isNotEmpty() && it.any { b -> b.toInt() != 0 } }?.let { listOf(LiveEvent.Audio(it, OUTPUT_RATE)) }.orEmpty()
             "session.closed" -> listOf(LiveEvent.Closed)
             "error" -> {
                 val e = o.obj("error")
@@ -329,6 +332,9 @@ class OpenAiTranslateProtocol(
         /** 料金（1分あたりの米ドル、送った音の長さで数える）。原文の書き起こしは別。 */
         const val USD_PER_MIN = 0.034
         const val TRANSCRIBE_USD_PER_MIN = 0.017
+
+        /** 訳す先に選べる13言語（公式の説明、2026年12月に確かめた）。 */
+        val OUTPUT_LANGS = setOf("es", "pt", "fr", "ja", "ru", "zh", "de", "ko", "hi", "id", "vi", "it", "en")
 
         fun openAiLang(code: String): String = when (code.lowercase()) {
             "zh-hans", "zh-hant" -> "zh"

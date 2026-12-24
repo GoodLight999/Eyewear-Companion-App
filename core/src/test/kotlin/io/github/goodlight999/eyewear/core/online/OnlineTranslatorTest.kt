@@ -136,6 +136,36 @@ class OnlineTranslatorTest {
     }
 
     @Test
+    fun theNewLinksTranslationWaitsUntilTheOldLinkIsDone() {
+        // 切り替えのあいだ、新しい接続の訳の声は古い接続が訳し終えるまで溜め、混ぜない
+        val r = Rig()
+        r.run(500, speech = true)
+        val old = r.links[0]
+        old.onEvent(LiveEvent.Ready)
+        old.onEvent(LiveEvent.GoAway(50.0))
+        val new = r.links[1]
+        new.onEvent(LiveEvent.Audio(byteArrayOf(2), 24_000))
+        old.onEvent(LiveEvent.Audio(byteArrayOf(1), 24_000))
+        r.settle()
+        assertEquals(listOf<Byte>(1), synchronized(r.events) { r.events.filterIsInstance<LiveEvent.Audio>().map { it.pcm[0] } })
+        old.onEvent(LiveEvent.Closed)
+        r.settle()
+        assertEquals(listOf<Byte>(1, 2), synchronized(r.events) { r.events.filterIsInstance<LiveEvent.Audio>().map { it.pcm[0] } })
+    }
+
+    @Test
+    fun afterAGoAwayTheNewLinkGetsNothingIfTheSpeakerStops() {
+        val r = Rig()
+        r.run(1_000, speech = true)
+        r.links[0].onEvent(LiveEvent.Ready)
+        r.links[0].onEvent(LiveEvent.GoAway(50.0))
+        r.run(3_000, speech = false)
+        assertEquals(2, r.links.size)
+        assertTrue(r.links[1].audio.isEmpty())
+        assertEquals(0, r.links[1].ends)
+    }
+
+    @Test
     fun networkFailuresRetryWithWaitsThenGiveUp() {
         val r = Rig()
         repeat(4) {
