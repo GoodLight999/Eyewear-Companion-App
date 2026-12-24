@@ -9,10 +9,10 @@ import android.os.SystemClock
 import android.util.Log
 import io.github.goodlight999.eyewear.core.AutoVolume
 import io.github.goodlight999.eyewear.core.online.CatchUpSpeed
+import io.github.goodlight999.eyewear.core.online.SpeedSetter
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.concurrent.thread
 
@@ -32,9 +32,13 @@ class OnlinePlayer(
     /** 届いたがまだ AudioTrack に渡していない音（バイト）。 */
     private val queuedBytes = AtomicLong(0)
     private val catchUp = CatchUpSpeed(speed, maxSpeed)
-    /** AudioTrack に設定した速さ。 */
-    @Volatile private var applied = 1f
-    private var speedFailed = false
+    private var speedLogged = false
+    /** AudioTrack に速さを伝える。受け付けなかった速さより上は求めず、下げるほうは何度でも試す。 */
+    private val speed = SpeedSetter(1f) { s ->
+        runCatching { track.playbackParams = PlaybackParams().setSpeed(s).setPitch(1f) }
+            .onFailure { if (!speedLogged) { speedLogged = true; Log.w(TAG, "${s}倍の速さを受け付けませんでした", it) } }
+            .isSuccess
+    }
     /** AudioTrack に渡した音（フレーム）。書き込みのスレッドだけが使う。 */
     private var framesWritten = 0L
     @Volatile private var running = true
@@ -70,7 +74,7 @@ class OnlinePlayer(
         // 既定では、溜め（約0.5秒）が満ちるまで鳴り始めない。訳の声は届いたらすぐ鳴らしたいので、約40ミリ秒で鳴り始める
         runCatching { track.setStartThresholdInFrames(START_FRAMES) }
             .onFailure { Log.w(TAG, "鳴り始めの量を変えられませんでした", it) }
-        applySpeed(catchUp.rate)
+        applySpeed()
         runCatching { boost = LoudnessEnhancer(track.audioSessionId) }
         try {
             track.play()
@@ -86,19 +90,22 @@ class OnlinePlayer(
                 while (running) {
                     val chunk = runCatching { queue.take() }.getOrNull() ?: break
                     if (!running || chunk.isEmpty()) break
+                    // 前の訳が鳴り終わってから届いた訳は、ふだんの速さから鳴らす（速いまま始めない）
+                    if (inTrackFrames() == 0L) catchUp.reset()
                     applyVolume()
                     var off = 0
                     while (running && off < chunk.size) {
-                        // 約0.1秒ずつ渡し、そのたびに溜まり具合で速さを決め直す
+                        // 約0.1秒ずつ渡し、そのたびに溜まり具合で速さを決め直す（AudioTrack に伝えるのは間引く）
                         val now = SystemClock.elapsedRealtime()
-                        applySpeed(catchUp.update(backlogSec(), (now - last) / 1000.0))
+                        catchUp.update(backlogSec(), (now - last) / 1000.0)
                         last = now
+                        applySpeed()
                         val n = track.write(chunk, off, minOf(chunk.size - off, BLOCK_BYTES))
                         if (n <= 0) break
                         off += n
                         framesWritten += n / 2
                         queuedBytes.addAndGet(-n.toLong())
-                        playUntil = SystemClock.elapsedRealtime() + (backlogSec() * 1000 / applied).toLong()
+                        playUntil = SystemClock.elapsedRealtime() + (backlogSec() * 1000 / speed.applied).toLong()
                     }
                     // 書けなかった残りは捨てたので、溜まりの数からも外す
                     if (off < chunk.size) queuedBytes.addAndGet(-(chunk.size - off).toLong())
@@ -119,19 +126,20 @@ class OnlinePlayer(
         }
     }
 
-    /** 溜まっている音（等倍の秒）。まだ渡していない音（手元の残りを含む）と、渡したがまだ鳴っていない音。 */
-    private fun backlogSec(): Double {
-        val played = runCatching { track.playbackHeadPosition.toLong() and 0xffffffffL }.getOrDefault(framesWritten)
-        val inTrack = (framesWritten - played).coerceAtLeast(0)
-        return (inTrack + queuedBytes.get().coerceAtLeast(0) / 2).toDouble() / sampleRate
+    /** AudioTrack に渡したが、まだ鳴っていない音（フレーム）。再生位置は32ビットで一周するので、差も32ビットで取る。 */
+    private fun inTrackFrames(): Long {
+        val played = runCatching { track.playbackHeadPosition.toLong() and MASK32 }.getOrNull() ?: return 0
+        return ((framesWritten and MASK32) - played) and MASK32
     }
 
-    /** 速さを変える（声の高さは変えない）。少しの違いでは変えない。AudioTrack が受け付けなければ、そのときの速さのまま。 */
-    private fun applySpeed(s: Float) {
-        if (speedFailed || abs(s - applied) < SPEED_STEP) return
-        runCatching { track.playbackParams = PlaybackParams().setSpeed(s).setPitch(1f) }
-            .onSuccess { applied = s }
-            .onFailure { speedFailed = true; Log.w(TAG, "速さを変えられませんでした（${applied}倍のまま流します）", it) }
+    /** 溜まっている音（等倍の秒）。まだ渡していない音（手元の残りを含む）と、渡したがまだ鳴っていない音。 */
+    private fun backlogSec(): Double =
+        (inTrackFrames() + queuedBytes.get().coerceAtLeast(0) / 2).toDouble() / sampleRate
+
+    /** 決めた速さを AudioTrack に伝える（声の高さは変えない）。ふだんの速さと最大の速さに着いたときはすぐ伝える。 */
+    private fun applySpeed() {
+        val r = catchUp.rate
+        speed.request(r, SystemClock.elapsedRealtime(), exact = r == catchUp.base || r == catchUp.max)
     }
 
     /** 訳の声を足す（複数の接続のスレッドから呼ばれても1つずつ）。 */
@@ -146,11 +154,14 @@ class OnlinePlayer(
     val speaking: Boolean get() = queuedBytes.get() > 0 || SystemClock.elapsedRealtime() < playUntil + 200
 
     fun release() {
-        releasing.set(true)
-        running = false
-        queue.clear()
-        queuedBytes.set(0)
-        queue.put(ByteArray(0))
+        // write と同じ鍵で止める（止めたあとに溜まりの数が増えないように）
+        synchronized(this) {
+            releasing.set(true)
+            running = false
+            queue.clear()
+            queuedBytes.set(0)
+            queue.put(ByteArray(0))
+        }
         runCatching { track.pause(); track.flush() }
         runCatching { writer.join(500) }
         // まだ書き込みの途中で止まっていれば、止めて抜けさせてから片付ける（使っている最中に解放しない）
@@ -175,7 +186,6 @@ class OnlinePlayer(
         private const val START_FRAMES = 960
         /** 一度に渡す音の上限（24kHz で約0.1秒）。そのたびに速さを決め直す。 */
         private const val BLOCK_BYTES = 4_800
-        /** これより小さな速さの違いでは、AudioTrack の速さを変えない。 */
-        private const val SPEED_STEP = 0.02f
+        private const val MASK32 = 0xffffffffL
     }
 }

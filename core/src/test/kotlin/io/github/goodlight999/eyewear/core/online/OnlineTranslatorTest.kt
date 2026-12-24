@@ -276,6 +276,28 @@ class OnlineTranslatorTest {
     }
 
     @Test
+    fun theOldLinksLastTranslationFinishesBeforeTheHeldOnesStart() {
+        // 古い接続の訳を流している最中に古い接続が終わっても、溜めた新しい接続の訳はそのあとに流す
+        val r = Rig()
+        r.run(500, speech = true)
+        val old = r.links[0]
+        old.onEvent(LiveEvent.Ready)
+        old.onEvent(LiveEvent.GoAway(50.0))
+        r.links[1].onEvent(LiveEvent.Audio(byteArrayOf(2), 24_000))
+        var overtaken = false
+        r.hook = { e ->
+            if (e is LiveEvent.Audio && e.pcm[0] == 1.toByte()) {
+                thread { old.onEvent(LiveEvent.Failed(FailKind.NETWORK, "down")) }.join(300)
+                overtaken = r.audioOrder().contains(2.toByte())
+            }
+        }
+        old.onEvent(LiveEvent.Audio(byteArrayOf(1), 24_000))
+        Thread.sleep(300)
+        assertEquals(listOf<Byte>(1, 2), r.audioOrder())
+        assertTrue(!overtaken)
+    }
+
+    @Test
     fun afterAGoAwayTheNewLinkGetsNothingIfTheSpeakerStops() {
         val r = Rig()
         r.run(1_000, speech = true)

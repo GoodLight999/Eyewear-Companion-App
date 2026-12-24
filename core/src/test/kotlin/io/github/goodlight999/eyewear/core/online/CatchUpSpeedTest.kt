@@ -53,4 +53,55 @@ class CatchUpSpeedTest {
         assertEquals(1.5f, c.run(30.0, 10.0))
         assertTrue(CatchUpSpeed(1.0f, 1.0f).run(30.0, 10.0) == 1.0f)
     }
+
+    @Test
+    fun resetGoesBackToTheUsualSpeedAtOnce() {
+        val c = CatchUpSpeed(1.2f, 2.5f)
+        c.run(20.0, 10.0)
+        c.reset()
+        assertEquals(1.2f, c.rate)
+    }
+
+    @Test
+    fun theSetterSkipsSmallAndFrequentChanges() {
+        val sent = mutableListOf<Float>()
+        val s = SpeedSetter(1.2f) { sent += it; true }
+        s.request(1.23f, 0)
+        assertTrue(sent.isEmpty())
+        s.request(1.3f, 0)
+        s.request(1.4f, 100)
+        assertEquals(listOf(1.3f), sent)
+        s.request(1.4f, 300)
+        assertEquals(listOf(1.3f, 1.4f), sent)
+        // ふだんの速さに着いたときは、少しの違いでもすぐ伝える
+        s.request(1.38f, 310, exact = true)
+        assertEquals(1.38f, s.applied)
+    }
+
+    @Test
+    fun aRefusedSpeedCapsFasterRequestsButSlowingDownStillWorks() {
+        // 2倍を超える速さを受け付けない再生側
+        val s = SpeedSetter(1.2f) { it <= 2.0f }
+        var t = 0L
+        for (v in listOf(1.5f, 2.0f, 2.5f, 3.0f)) { s.request(v, t); t += 300 }
+        assertEquals(2.0f, s.applied)
+        assertEquals(2.0f, s.cap)
+        // 溜まりがなくなれば、ふだんの速さに戻れる
+        s.request(1.2f, t, exact = true)
+        assertEquals(1.2f, s.applied)
+        // 上限より上は求めない
+        s.request(2.5f, t + 300)
+        assertEquals(2.0f, s.applied)
+    }
+
+    @Test
+    fun aRefusedSlowDownIsTriedAgainLater() {
+        var refuse = true
+        val s = SpeedSetter(2.0f) { !refuse }
+        s.request(1.2f, 0, exact = true)
+        assertEquals(2.0f, s.applied)
+        refuse = false
+        s.request(1.2f, 300, exact = true)
+        assertEquals(1.2f, s.applied)
+    }
 }

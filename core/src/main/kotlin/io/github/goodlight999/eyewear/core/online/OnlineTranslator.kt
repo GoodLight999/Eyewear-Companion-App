@@ -69,6 +69,11 @@ class OnlineTranslator(
     )
 
     private val lock = Any()
+    /**
+     * 訳（声・文字・区切り）を listener に渡すあいだ持つ鍵。訳はこれを持って1つずつ渡す（接続のスレッドが違っても前後しない）。
+     * この鍵を持ったまま [lock] を取ることはあるが、[lock] を持ったままこの鍵は取らない。
+     */
+    private val outLock = Any()
     private var state = State.IDLE
     private var link: LiveLink? = null
     private var lastSpeechAt = 0L
@@ -314,17 +319,19 @@ class OnlineTranslator(
         val from = synchronized(lock) { who() }
         // 古い接続が訳の残りを出しているあいだは、新しい接続の訳を溜めておき、古い接続を閉じてから流す
         if (e is LiveEvent.Audio || e is LiveEvent.SourceText || e is LiveEvent.TranslatedText || e == LiveEvent.TurnComplete) {
-            val hold = synchronized(lock) {
-                when {
-                    from != null && from === retired -> null
-                    from != null && from === holdFor && (draining != null || replaying) -> { held += e; true }
-                    else -> false
+            synchronized(outLock) {
+                val hold = synchronized(lock) {
+                    when {
+                        from != null && from === retired -> null
+                        from != null && from === holdFor && (draining != null || replaying) -> { held += e; true }
+                        else -> false
+                    }
                 }
-            }
-            if (hold != false) {
                 if (e is LiveEvent.Audio) usage.addOutput(e.pcm.size, e.sampleRate)
-                return
+                // 打ち切った古い接続の訳か、溜めた訳でなければ、ここで流す（打ち切りと流しが前後しないよう、同じ鍵の中で）
+                if (hold == false) listener(e)
             }
+            return
         }
         when (e) {
             LiveEvent.Ready -> synchronized(lock) { if (from === link) readyAt = clock() }
@@ -415,7 +422,7 @@ class OnlineTranslator(
     }
 
     /** 古い接続が終わったので、溜めておいた新しい接続の訳を順に流す。鍵を持たずに呼ぶ（listener を鍵の中で呼ばない）。 */
-    private fun releaseHeld(old: LiveLink) {
+    private fun releaseHeld(old: LiveLink) = synchronized(outLock) {
         synchronized(lock) {
             if (draining !== old) return
             draining = null
