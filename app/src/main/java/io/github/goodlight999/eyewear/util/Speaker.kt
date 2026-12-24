@@ -19,6 +19,7 @@ import java.util.Locale
 import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -42,13 +43,14 @@ class Speaker(
     // 読み上げ側（TextToSpeech）と順番待ち（pacer）は [worker] の1本のスレッドだけで触る。
     // 呼び出し側（マイクの読み取りなど）は鍵を待たずに戻り、[speaking] も鍵なしで読める。
     @Volatile private var ready = false
-    @Volatile private var released = false
+    private val releasing = AtomicBoolean(false)
+    private val released: Boolean get() = releasing.get()
     @Volatile private var busy = false
     /** [speak] から [worker] へ渡して、まだ順番待ちに入っていない読み上げの数。 */
     private val handing = AtomicInteger()
     private class Voicing(val locale: Locale, val gender: VoiceGender?)
     private val pacer = TtsPacer({ item, rate, flush -> submit(item, rate, flush) }).also { p ->
-        p.onIdle = { onIdle?.invoke() }
+        p.onIdle = { busy = false; onIdle?.invoke() }
     }
     /** 言語と性別ごとに選んだ声（毎文ごとに声の一覧を読まないように）。 */
     private val voiceCache = HashMap<String, Voice?>()
@@ -210,8 +212,7 @@ class Speaker(
 
     /** 片づける。待っている読み上げは捨て、そのあとの [speak] や知らせは何もしない。 */
     fun release() {
-        if (released) return
-        released = true
+        if (!releasing.compareAndSet(false, true)) return
         busy = false
         val last = Runnable {
             pacer.clear()

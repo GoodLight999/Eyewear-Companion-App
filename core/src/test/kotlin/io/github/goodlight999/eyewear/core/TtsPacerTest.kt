@@ -201,4 +201,25 @@ class TtsPacerTest {
         assertTrue(parts.all { p -> p.split(" ").all { it == "word" } }, "$parts")
         assertEquals(long.replace(" ", ""), parts.joinToString("").replace(" ", ""))
     }
+
+    // ---- Gemini の8周目（9ecab6b のレビュー）の指摘 ----
+
+    @Test
+    fun aNewLineEndsTheSentenceWithoutTakingTheNextLinesQuote() {
+        assertEquals(listOf("彼は言った", "\"Hello.\""), SpeechText.sentences("彼は言った\n\"Hello.\""))
+        assertEquals(listOf("ありがとう。", "\"Hello.\""), SpeechText.sentences("ありがとう。\n\"Hello.\""))
+        // 空白を挟まない開きの引用符も、前の文に入れない
+        assertEquals(listOf("彼は言った。", "\"Hello.\""), SpeechText.sentences("彼は言った。\"Hello.\""))
+        // 閉じの引用符は前の文に入れる
+        assertEquals(listOf("He said \"Stop.\"", "Then left."), SpeechText.sentences("He said \"Stop.\" Then left."))
+    }
+
+    @Test
+    fun anEnglishSentenceEndingInANumberIsStillSplit() {
+        assertEquals(listOf("The meeting is at 3.", "Please be on time."),
+            SpeechText.sentences("The meeting is at 3. Please be on time."))
+        assertEquals(listOf("It is 2026.", "Happy New Year."), SpeechText.sentences("It is 2026. Happy New Year."))
+        // 文の頭の番号では切らない
+        assertEquals(listOf("1. First item.", "2. Second item."), SpeechText.sentences("1. First item. 2. Second item."))
+    }
 }
