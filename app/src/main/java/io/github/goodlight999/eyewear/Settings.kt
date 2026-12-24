@@ -118,6 +118,14 @@ class Settings(context: Context, private val secrets: KeyVault = SecretStore(con
         get() = int("speechRate", 120).coerceIn(Speaker.MIN_RATE, Speaker.MAX_RATE)
         set(v) = p.edit().putInt("speechRate", v).apply()
 
+    /**
+     * オンライン翻訳で訳の声が溜まったときに追いつく最大の速さ（％）。訳の声は捨てずに、ふだんの速さ（[speechRate]）から
+     * ここまで、溜まり具合に応じて速める。ふだんの速さ以下にすると追いつかない。
+     */
+    var catchUpRate: Int
+        get() = int("catchUpRate", 200).coerceIn(MIN_CATCH_UP_RATE, MAX_CATCH_UP_RATE)
+        set(v) = p.edit().putInt("catchUpRate", v).apply()
+
     /** 周りの騒音に合わせて読み上げを大きくするか */
     var autoVolume: Boolean
         get() = bool("autoVolume", true)
@@ -400,6 +408,12 @@ class Settings(context: Context, private val secrets: KeyVault = SecretStore(con
             if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank())
                 PlamoPrompt.GlossaryEntry(parts[0].trim(), parts[1].trim()) else null
         }
+
+    companion object {
+        /** 追いつく最大の速さの範囲（％）。日本語の聴取実験では3倍速が実用の限界とされる（NHK 技研）。 */
+        const val MIN_CATCH_UP_RATE = 100
+        const val MAX_CATCH_UP_RATE = 300
+    }
 }
 
 /** 書き出さない記録（設定ではない）。 */

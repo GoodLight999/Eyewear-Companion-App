@@ -226,6 +226,12 @@ private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
             PercentSlider("訳を読み上げる速さ", settings.speechRate, Speaker.MIN_RATE..Speaker.MAX_RATE, "100% が端末の標準") {
                 settings.speechRate = it; sample()
             }
+            PercentSlider(
+                "訳の声が溜まったときに追いつく最大の速さ",
+                settings.catchUpRate,
+                Settings.MIN_CATCH_UP_RATE..Settings.MAX_CATCH_UP_RATE,
+                "オンライン翻訳で訳の声が溜まったら、捨てずに上の速さからここまで速める（声の高さは変えない）。上の速さ以下にすると速めない",
+            ) { settings.catchUpRate = it }
             PercentSlider("読み上げの音量", settings.speechVolume, 0..Speaker.MAX_VOLUME, "100% で端末のメディア音量のまま") {
                 settings.speechVolume = it; sample()
             }

@@ -448,7 +448,7 @@ class CompanionService : LifecycleService() {
                 if (!openTranslateMic(cap)) return@withLock
                 ensureActive()
                 val p = runCatching {
-                    OnlinePlayer(cap.inCommunication, speed = settings.speechRate / 100f, levelDb = { Loudness.speechDb(settings) })
+                    OnlinePlayer(cap.inCommunication, speed = settings.speechRate / 100f, maxSpeed = settings.catchUpRate / 100f, levelDb = { Loudness.speechDb(settings) })
                 }.getOrElse {
                     ownReason = "訳の声を流す準備ができませんでした（${it.javaClass.simpleName}）"
                     failed.set(LiveEvent.Failed(FailKind.PROTOCOL, ownReason!!))

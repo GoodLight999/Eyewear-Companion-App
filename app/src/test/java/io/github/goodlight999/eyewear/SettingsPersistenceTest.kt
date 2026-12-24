@@ -58,6 +58,7 @@ class SettingsPersistenceTest {
         Settings(app, PlainVault(app)).apply {
             translateEngine = TranslateEngine.ONLINE_FREE
             speechRate = 140
+            catchUpRate = 250
             glossary = "check-in => チェックイン"
             onlineFallback = false
             setApiKey(ApiKeys.GEMINI_FREE, "AIzaTestKey123")
@@ -66,6 +67,7 @@ class SettingsPersistenceTest {
         val s = Settings(app, PlainVault(app))
         assertEquals(TranslateEngine.ONLINE_FREE, s.translateEngine)
         assertEquals(140, s.speechRate)
+        assertEquals(250, s.catchUpRate)
         assertEquals("check-in => チェックイン", s.glossary)
         assertFalse(s.onlineFallback)
         assertEquals("AIzaTestKey123", s.apiKey(ApiKeys.GEMINI_FREE))
@@ -140,6 +142,15 @@ class SettingsPersistenceTest {
         assertEquals("会議", back.context)
         assertEquals("くろーど", back.extraNames(io.github.goodlight999.eyewear.core.AgentTarget.CLAUDE))
         assertEquals("AIzaPaid789", back.apiKey(ApiKeys.GEMINI_PAID))
+    }
+
+    @Test fun theCatchUpSpeedStaysInItsRange() {
+        val s = Settings(app, PlainVault(app))
+        assertEquals(200, s.catchUpRate)
+        s.catchUpRate = 900
+        assertEquals(Settings.MAX_CATCH_UP_RATE, s.catchUpRate)
+        s.catchUpRate = 10
+        assertEquals(Settings.MIN_CATCH_UP_RATE, s.catchUpRate)
     }
 
     @Test fun importingAnotherFileChangesNothing() {
