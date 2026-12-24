@@ -41,21 +41,57 @@ object SpeechText {
 
     /**
      * 文ごとに分ける（翻訳の読み上げ用。速さを文の区切りで切り替えるため）。
-     * 「。！？!?」と改行のあと、空白か終わりが続く「.」のあとで切る（「3.5」は切らない）。[max] 字を超える文はそこでも切る。
+     * 「。！？!?」と改行で切る。続く「！？」や閉じ括弧（」』）など）は同じ文に入れる。「.」は、そのあと（閉じ括弧のあと）に空白か
+     * 終わりが続くときだけ切り、「3.5」や「Mr.」「Dr.」「e.g.」、「1.」のような番号では切らない。
+     * [max] 字を超える文は、後ろ半分にある直近の空白か読点で切る（なければ [max] 字で切る）。
      */
     fun sentences(text: String, max: Int = 300): List<String> {
         val out = mutableListOf<String>()
         val sb = StringBuilder()
-        for (i in text.indices) {
+        fun emit() {
+            val s = sb.toString().trim()
+            if (s.isNotEmpty()) out += s
+            sb.clear()
+        }
+        var i = 0
+        while (i < text.length) {
             val ch = text[i]
             sb.append(ch)
-            val end = ch in "。！？!?\n" || (ch == '.' && (i + 1 == text.length || text[i + 1].isWhitespace()))
-            if (end || sb.length >= max) {
-                if (sb.isNotBlank()) out += sb.toString().trim()
-                sb.clear()
+            i++
+            if (ch == '\n' || ch in TERMINAL || ch == '.') {
+                var j = i
+                while (j < text.length && text[j] in TRAILING) j++
+                val end = ch != '.' || ((j == text.length || text[j].isWhitespace()) && !abbreviation(sb))
+                if (end) {
+                    sb.append(text, i, j)
+                    i = j
+                    emit()
+                    continue
+                }
+            }
+            if (sb.length >= max) {
+                val cut = (sb.length - 1 downTo max / 2).firstOrNull { sb[it].isWhitespace() || sb[it] in SOFT_BREAK }
+                if (cut == null) emit() else {
+                    val rest = sb.substring(cut + 1)
+                    sb.setLength(cut + 1)
+                    emit()
+                    sb.append(rest)
+                }
             }
         }
-        if (sb.isNotBlank()) out += sb.toString().trim()
-        return out.filter { it.isNotEmpty() }
+        emit()
+        return out
+    }
+
+    private const val TERMINAL = "。！？!?"
+    private const val TRAILING = "。！？!?.…」』）)】］]〉》\"'”’"
+    private const val SOFT_BREAK = "、，,"
+    private val abbreviations = setOf("mr", "mrs", "ms", "dr", "prof", "st", "vs", "etc", "e.g", "i.e", "no", "jr", "sr")
+
+    /** [sb] の最後の「.」が略語か番号のものか。 */
+    private fun abbreviation(sb: CharSequence): Boolean {
+        val word = sb.subSequence(0, sb.length - 1).takeLastWhile { !it.isWhitespace() }
+            .trimStart { it in "\"'“‘(（「『" }.toString().lowercase()
+        return word in abbreviations || (word.isNotEmpty() && word.all { it.isDigit() })
     }
 }

@@ -57,8 +57,10 @@ class SpeechDuration {
  * 文は読み上げ側に2つまでしか渡さない（鳴っている文と、その次の文。途切れずに続けるため）。残りはここで待たせ、
  * 次の文を渡すときに、その文がどれだけ遅れて鳴り始めそうかを見積もって速さを決める。
  *
- * 遅れ: その文が鳴り始めそうな時刻から、「訳の声をふつうの速さ（等倍）で順に流したとき」に鳴り始めるはずの時刻を引いたもの。
- * 1つの訳の2文目以降は、前の文が等倍で読み終わる時刻に鳴るはずとみなす。オンライン翻訳の「溜まり」と同じものさしなので、
+ * 遅れ: 文が鳴り始めそうな時刻から、「訳の声を順に流したとき」に鳴り始めるはずの時刻を引いたもの。
+ * 1つの訳の2文目以降は、前の文を等倍で読み終わる時刻に鳴るはずとみなす（ふだんの速さが等倍より遅いときは、ふだんの速さで読み終わる時刻。
+ * 遅めの設定で1つの訳を読んでいるだけで、遅れたとみなさないように）。待っている文のうち、ふだんの速さで読み進めたときに
+ * いちばん遅れる文の遅れで決める（長い訳の後ろに次の訳が届いたら、すぐ追いつき始める）。オンライン翻訳の「溜まり」と同じ考え方なので、
  * 速さの切り替えも同じ [CatchUpSpeed]（2秒を超えたら最大の速さ、0.3秒を下回ったら、ふだんの速さ）を使う。
  * 速さは2段だけで、途中の速さは使わない。読み上げがすべて終わって静かになったら、ふだんの速さに戻す。
  *
@@ -115,7 +117,7 @@ class TtsPacer(
         for (p in parts) {
             val est = duration.estimateSec(p, lang)
             waiting.addLast(Item("tts-${++seq}", p, lang, base, max, due, est, extra))
-            due += (est * 1000).toLong()
+            due += (est * 1000 / minOf(1f, base)).toLong()
         }
         pump(nowMs)
     }
@@ -147,16 +149,29 @@ class TtsPacer(
 
     private fun pump(nowMs: Long) {
         while (waiting.isNotEmpty() && engine.size < AHEAD) {
+            val lagSec = worstLagSec(nowMs)
             val item = waiting.removeFirst()
-            val lagSec = (startAfterMs(nowMs) - item.dueMs) / 1000.0
             val cu = catchUp?.takeIf { it.base == item.base && it.max == maxOf(item.base, item.max) }
                 ?: CatchUpSpeed(item.base, item.max).also { catchUp = it }
             val rate = cu.update(lagSec)
-            val flush = flushNext
-            flushNext = false
-            if (submit(item, rate, flush)) engine += Playing(item, rate)
+            // 読み上げ側が断ったら、次の文で捨てる指示を引き継ぐ（前の読み上げを止め損ねないように）
+            if (submit(item, rate, flushNext)) {
+                engine += Playing(item, rate)
+                flushNext = false
+            }
         }
         if (!busy) catchUp?.reset()
+    }
+
+    /** 待っている文をふだんの速さで順に読んだとき、いちばん遅れる文の遅れ（秒）。 */
+    private fun worstLagSec(nowMs: Long): Double {
+        var t = startAfterMs(nowMs).toDouble()
+        var worst = Double.NEGATIVE_INFINITY
+        for (w in waiting) {
+            worst = maxOf(worst, (t - w.dueMs) / 1000.0)
+            t += w.estSec * 1000 / w.base
+        }
+        return worst
     }
 
     /** いま読み上げ側にある文がすべて読み終わる見込みの時刻。 */

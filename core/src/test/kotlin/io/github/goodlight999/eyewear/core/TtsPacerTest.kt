@@ -150,4 +150,55 @@ class TtsPacerTest {
             SpeechText.sentences("今日は晴れ。明日は雨です！Pi is 3.14. Done"))
         assertEquals(3, SpeechText.sentences("あ".repeat(700), 300).size)
     }
+
+    // ---- Gemini の7周目（6ba6680 のレビュー）の指摘 ----
+
+    @Test
+    fun aLoneTranslationReadSlowerThanNormalDoesNotSpeedUp() {
+        val e = Engine(); val p = e.make()
+        val s25 = "あ".repeat(11) + "。" // 等倍でおよそ2.5秒
+        p.add(listOf(s25, s25, s25, s25, s25), "ja", 0.7f, 2.0f, e.now)
+        while (e.playOne()) Unit
+        assertTrue(e.ratesOf().all { it == 0.7f }, "${e.ratesOf()}")
+    }
+
+    @Test
+    fun aTranslationQueuedBehindALongOneStartsCatchingUpAtOnce() {
+        val e = Engine(); val p = e.make()
+        val s2 = "あ".repeat(9) + "。" // 等倍でおよそ2秒
+        p.add(List(5) { s2 }, "ja", 1.2f, 2.0f, e.now)
+        e.now += 500
+        // 0.5秒後に次の訳（約10秒）が届く。1つ目の訳の残りの文から、もう最大の速さにする
+        p.add(List(5) { s2 }, "ja", 1.2f, 2.0f, e.now)
+        while (e.playOne()) Unit
+        val r = e.ratesOf()
+        assertEquals(1.2f, r[0])
+        assertEquals(2.0f, r[2], "$r")
+    }
+
+    @Test
+    fun flushCarriesOverWhenTheFirstSentenceIsRefused() {
+        val e = Engine(); val p = e.make()
+        p.add(List(3) { s3 }, "ja", 1.0f, 2.0f, e.now)
+        e.fail = { it.text == "だめ。" }
+        p.add(listOf("だめ。", "はい。"), "ja", 1.0f, 1.0f, e.now, flush = true)
+        val last = e.sent.last()
+        assertEquals("はい。", last.first.text)
+        assertTrue(last.third, "断られた文のぶんの「捨てて読む」を次の文が引き継ぐ")
+    }
+
+    @Test
+    fun sentencesKeepClosingMarksAbbreviationsAndWords() {
+        assertEquals(listOf("「ありがとう。」", "次へ"), SpeechText.sentences("「ありがとう。」次へ"))
+        assertEquals(listOf("本当に！？", "次へ"), SpeechText.sentences("本当に！？次へ"))
+        assertEquals(listOf("\"Hello.\"", "Next"), SpeechText.sentences("\"Hello.\" Next"))
+        assertEquals(listOf("Mr. Smith met Dr. Tanaka, e.g. at noon.", "1. First"),
+            SpeechText.sentences("Mr. Smith met Dr. Tanaka, e.g. at noon. 1. First"))
+        assertEquals(listOf("Wait...", "Go"), SpeechText.sentences("Wait... Go"))
+        // 長すぎる文は単語の途中で切らない
+        val long = "word ".repeat(80).trim()
+        val parts = SpeechText.sentences(long, 100)
+        assertTrue(parts.all { p -> p.split(" ").all { it == "word" } }, "$parts")
+        assertEquals(long.replace(" ", ""), parts.joinToString("").replace(" ", ""))
+    }
 }
