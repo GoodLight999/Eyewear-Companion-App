@@ -226,7 +226,9 @@ internal fun GlassesPanel(settings: Settings) {
                     change = Change("新しい端末とペアリングできる状態にします。") { GlassesController.pair(app) }
                 }) { Text("新しい端末を追加") }
             }
-            Setting("騒音時に通話音量を上げる", st.volume, yesNo, canWrite, { change = it }) { GlassesController.setVolume(app, it) }
+            Setting("騒がしいときに音量を上げる", st.volume, yesNo, canWrite, { change = it }) { GlassesController.setVolume(app, it) }
+            if (st.volume != null) Text("音楽などの再生中、音量が13〜15段のときだけ効きます。通話には効きません。",
+                color = muted, fontSize = 12.sp)
             Setting("ダブルタップで応答", st.answer, yesNo, canWrite, { change = it }) { GlassesController.setCallDoubleTap(app, it) }
             Setting("長押しで着信拒否", st.reject, yesNo, canWrite, { change = it }) { GlassesController.setHoldReject(app, it) }
             Section("タッチ操作")
@@ -237,6 +239,7 @@ internal fun GlassesPanel(settings: Settings) {
                     canWrite, { change = it }) { GlassesController.setSwipe(app, side, it) }
             }
             Setting("装着検出", st.wear, yesNo, canWrite, { change = it }) { GlassesController.setWear(app, it) }
+            Setting("装着したときの挨拶", st.greeting, yesNo, canWrite, { change = it }) { GlassesController.setGreeting(app, it) }
             Text("機器 ID  ${st.modelId ?: "不明"}    ソフトウェア  ${st.version ?: "不明"}", fontSize = 12.sp, color = muted)
         }
         HorizontalDivider()

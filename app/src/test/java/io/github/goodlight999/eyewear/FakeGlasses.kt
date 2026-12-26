@@ -32,7 +32,7 @@ class FakeGlasses(
     val values = ConcurrentHashMap<String, Int>().apply {
         put("tapL", 0); put("tapR", 1); put("answer", 0)
         put("swipeL", 0); put("swipeR", 1); put("wear", 1); put("reject", 255)
-        put("volume", 0); put("multi", 1); put("pairing", 0)
+        put("volume", 0); put("multi", 1); put("pairing", 0); put("greeting", 1)
     }
     val hostMacs = listOf(
         byteArrayOf(0xA1.toByte(), 0xB2.toByte(), 0xC3.toByte(), 0xD4.toByte(), 0xE5.toByte(), 0xF6.toByte()),
@@ -104,6 +104,10 @@ class FakeGlasses(
         Mbb.NOISY_VOLUME_READ -> listOf(pkt(p.op, 1 to b(v("volume"))))
         Mbb.MULTIPOINT_READ -> listOf(pkt(p.op, 1 to b(v("multi"))))
         Mbb.PAIR_READ -> listOf(pkt(p.op, 1 to b(v("pairing"))))
+        Mbb.GREETING_READ -> listOf(pkt(p.op, 1 to b(v("greeting"))))
+        Mbb.QUIET_VOLUME_READ -> listOf(pkt(p.op, 1 to b(1)))
+        Mbb.RING_READ -> listOf(pkt(p.op, 2 to b(p.scalar(1)!!, 1)))
+        Mbb.LANGUAGE_READ -> listOf(pkt(p.op, 1 to "ja-JP".encodeToByteArray(), 2 to "ja-JP,en-US,zh-CN".encodeToByteArray()))
         Mbb.PEERS -> hostMacs.indices.map { i ->
             pkt(p.op, 2 to b(hostMacs.size), 3 to b(i), 4 to hostMacs[i], 5 to b(hostState[i]),
                 7 to b(if (i == 0) 1 else 0), 8 to b(1), 9 to hostNames[i].encodeToByteArray())
@@ -117,6 +121,7 @@ class FakeGlasses(
         Mbb.WEAR_SET -> { values["wear"] = p.scalar(1)!!; ack(p.op) }
         Mbb.HOLD_SET -> { values["reject"] = p.scalar(4)!!; ack(p.op) }
         Mbb.NOISY_VOLUME_SET -> { values["volume"] = p.scalar(1)!!; ack(p.op) }
+        Mbb.GREETING_SET -> { values["greeting"] = p.scalar(1)!!; ack(p.op) }
         Mbb.MULTIPOINT_SET -> { values["multi"] = p.scalar(1)!!; ack(p.op) }
         Mbb.PAIR_NEW -> { values["pairing"] = 1; ack(p.op) }
         Mbb.HOST_ACTION -> {

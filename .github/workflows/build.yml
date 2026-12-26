@@ -9,6 +9,15 @@ on:
       - "**/*.md"
       - "docs/**"
   workflow_dispatch:
+    inputs:
+      draft_tag:
+        description: "下書きの Releases に載せるときのタグ（例 v0.1.1）。空なら Actions の成果物に置く"
+        required: false
+        default: ""
+      app_tests:
+        description: "アプリの試験と Lint も回す"
+        type: boolean
+        default: false
 
 concurrency:
   group: build-${{ github.ref }}
@@ -20,6 +29,9 @@ permissions:
 jobs:
   apk:
     runs-on: ubuntu-latest
+    # 下書きの Releases を作るときだけ書き込みを使う（公開はしない）
+    permissions:
+      contents: write
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -48,6 +60,20 @@ jobs:
       - name: 共通部分のテスト
         run: ./gradlew --no-daemon :core:test
 
+      - name: アプリの試験（偽物のメガネ・ヘッドセット）
+        if: github.event_name == 'workflow_dispatch' && inputs.app_tests
+        run: ./gradlew --no-daemon :app:testDebugUnitTest
+
+      - name: 試験の結果を記録に出す
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.app_tests
+        run: python3 scripts/print-test-results.py core/build/test-results app/build/test-results
+
+      - name: Android Lint
+        if: github.event_name == 'workflow_dispatch' && inputs.app_tests
+        run: |
+          ./gradlew --no-daemon :app:lintDebug || echo "lint は失敗として終わりました"
+          cat app/build/reports/lint-results-debug.txt || true
+
       - name: APK を作る
         run: ./gradlew --no-daemon :app:assembleDebug :app:assembleRelease
 
@@ -70,8 +96,22 @@ jobs:
         run: bash scripts/sign-release.sh
 
       - uses: actions/upload-artifact@v4
-        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && !inputs.draft_tag
         with:
           name: ${{ github.ref == 'refs/heads/main' && 'eyewear-companion-apk' || 'eyewear-companion-apk-provisional' }}
           path: dist/Eyewear-Companion.apk
           if-no-files-found: error
+
+      # Actions の保存容量を使わずに渡すため、下書きの Releases に載せる。下書きはリポジトリの持ち主にしか見えない
+      - name: 下書きの Releases に載せる
+        if: github.event_name == 'workflow_dispatch' && inputs.draft_tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.draft_tag }}
+        run: |
+          set -euo pipefail
+          notes="docs/releases/$TAG.md"
+          test -f "$notes"
+          sha256sum dist/Eyewear-Companion.apk
+          gh release create "$TAG" dist/Eyewear-Companion.apk --draft --target "$GITHUB_SHA" \
+            --title "Eyewear Companion $TAG" --notes-file "$notes"

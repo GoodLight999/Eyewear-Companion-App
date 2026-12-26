@@ -41,7 +41,10 @@ data class GlassesState(
     val answer: Boolean? = null,
     val reject: Boolean? = null,
     val multi: Boolean? = null,
+    /** 騒がしいときに音量を上げる（2B 88）。この機種で効くのは再生中、音量が13〜15段のときだけ */
     val volume: Boolean? = null,
+    /** 装着したときの挨拶（2B 0F） */
+    val greeting: Boolean? = null,
     val pairing: Boolean? = null,
     val hosts: List<PairedHost> = emptyList(),
     val raw: List<String> = emptyList(),
@@ -134,10 +137,12 @@ object GlassesController {
         val volume = query(EyewearCommands.volumeRead())?.switchValue()
         val multi = query(EyewearCommands.multiRead())?.switchValue()
         val pairing = query(EyewearCommands.pairRead())?.switchValue()
+        val greeting = query(EyewearCommands.greetingRead())?.switchValue()
         val hosts = if (multi == true) PairedHost.complete(request(EyewearCommands.peersRead())) else emptyList()
-        _state.update { it.copy(reject = reject, volume = volume, multi = multi, pairing = pairing, hosts = hosts) }
+        _state.update { it.copy(reject = reject, volume = volume, multi = multi, pairing = pairing, greeting = greeting, hosts = hosts) }
         if (multi != null) got += "2台同時接続"
-        if (volume != null) got += "通話音量"
+        if (volume != null) got += "騒がしいときの音量"
+        if (greeting != null) got += "挨拶"
         return got
     }
 
@@ -159,6 +164,10 @@ object GlassesController {
     /** detail は診断画面から読むとき。返事の中身を（伏せるべき値は伏せて）記録に残す。 */
     fun readAll(context: Context, detail: Boolean = false) = run(context, "読み取り", detail) { profile ->
         val got = readInto(profile)
+        // 診断画面から読むときだけ、まだ確かめていない設定の問い合わせも送る（どれも読むだけ。返事は記録に残る）
+        if (detail && profile == EyewearProfile.EVIAN && got.isNotEmpty()) {
+            for (probe in EyewearCommands.diagnosticProbes()) query(probe)
+        }
         if (got.isEmpty()) "返事がありませんでした。型の選択か、つなぐ経路を変えて試してください" else "${got.joinToString("・")}を読めました"
     }
 
@@ -208,7 +217,10 @@ object GlassesController {
         write(context, "2台同時接続", EyewearCommands.multiWrite(on)) { it.multi?.equals(on) }
 
     fun setVolume(context: Context, on: Boolean) =
-        write(context, "騒音時の通話音量", EyewearCommands.volumeWrite(on)) { it.volume?.equals(on) }
+        write(context, "騒がしいときに音量を上げる", EyewearCommands.volumeWrite(on)) { it.volume?.equals(on) }
+
+    fun setGreeting(context: Context, on: Boolean) =
+        write(context, "装着したときの挨拶を${if (on) "オン" else "オフ"}に", EyewearCommands.greetingWrite(on)) { it.greeting?.equals(on) }
 
     fun changeHost(context: Context, selected: PairedHost, action: HostAction) =
         run(context, action.label) {
