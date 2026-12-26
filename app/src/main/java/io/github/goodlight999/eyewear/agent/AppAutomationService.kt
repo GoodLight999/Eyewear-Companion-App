@@ -10,6 +10,7 @@ import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import io.github.goodlight999.eyewear.core.AgentTarget
+import io.github.goodlight999.eyewear.core.sendByButtonOrEnter
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -87,19 +88,24 @@ class AppAutomationService : AccessibilityService() {
             }
             delay(400)
 
-            val sent = waitFor(3000) {
-                val r = root(app) ?: return@waitFor null
-                val field = findInput(r) ?: return@waitFor null
-                if (field.text?.toString() != text) return@waitFor null
-                val send = findSend(r, field)
-                send?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            } ?: run {
-                // 送信ボタンが見つからなければキーボードの送信で試す
-                val field = root(app)?.let { findInput(it) }
-                field?.takeIf { it.text?.toString() == text }?.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
-                    ?.takeIf { it }
-            }
-            if (sent != true) return AutomationResult.Failed("${target.label}の送信を確認できませんでした", attempted = true)
+            // 送信ボタンは押せたときだけ送れたとみなし、押せなければ押し直す。
+            // 3秒たっても押せなければキーボードの送信で試す
+            val sent = sendByButtonOrEnter(
+                pressSend = send@{
+                    val r = root(app) ?: return@send null
+                    val field = findInput(r) ?: return@send null
+                    if (field.text?.toString() != text) return@send null
+                    findSend(r, field)?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                },
+                pressEnter = {
+                    root(app)?.let { findInput(it) }
+                        ?.takeIf { it.text?.toString() == text }
+                        ?.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                },
+                now = System::currentTimeMillis,
+                pause = { delay(it) },
+            )
+            if (!sent) return AutomationResult.Failed("${target.label}の送信を確認できませんでした", attempted = true)
             onProgress("${target.label}の返事を待っています")
 
             return waitReply(app, before, text, timeoutMs)
