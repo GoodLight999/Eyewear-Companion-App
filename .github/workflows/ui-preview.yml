@@ -1,0 +1,54 @@
+name: Eyewear UI preview
+on:
+  push:
+    branches: [preview/eyewear-ui-4d09224]
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 4d09224ae7aa3d33d62474204160c75a8e1a83af
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: ランナーの Android SDK を確かめる
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          ls "$ANDROID_HOME" "$ANDROID_HOME/ndk" "$ANDROID_HOME/cmake" || true
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: sherpa-onnx の AAR を取る
+        run: |
+          mkdir -p app/libs
+          curl -fsSL -o app/libs/sherpa-onnx-2.0.4.aar \
+            https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-2.0.4.aar
+
+      - name: Build the installable arm64 preview
+        run: ./gradlew --no-daemon :app:assembleDebug
+      - name: Verify APK
+        run: |
+          set -euo pipefail
+          cp app/build/outputs/apk/debug/app-debug.apk Eyewear-UI-Preview.apk
+          apk=Eyewear-UI-Preview.apk
+          tools=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+          "$tools" verify --verbose "$apk"
+          "$(dirname "$tools")/aapt" dump badging "$apk" | grep '^package:'
+          unzip -Z1 "$apk" | grep -E '^lib/arm64-v8a/libeyewear_llama.so$'
+          unzip -Z1 "$apk" | grep -E '^lib/arm64-v8a/libsherpa-onnx-jni.so$'
+          sha256sum "$apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Eyewear-UI-Preview
+          path: Eyewear-UI-Preview.apk
+          if-no-files-found: error
+          retention-days: 14
