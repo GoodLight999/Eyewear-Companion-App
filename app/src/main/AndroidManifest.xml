@@ -47,6 +47,7 @@
 
         <activity
             android:name=".ui.MainActivity"
+            android:windowSoftInputMode="adjustResize"
             android:exported="true"
             android:launchMode="singleTask">
             <intent-filter>
@@ -58,6 +59,7 @@
         <!-- メガネのダブルタップ（音声アシスタント）や Bluetooth の音声コマンドで呼ばれる入口 -->
         <activity
             android:name=".ui.DiagnosticsActivity"
+            android:windowSoftInputMode="adjustResize"
             android:exported="false"
             android:label="診断" />
 

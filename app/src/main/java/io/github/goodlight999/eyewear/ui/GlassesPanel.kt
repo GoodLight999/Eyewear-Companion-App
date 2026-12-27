@@ -65,7 +65,7 @@ internal fun GlassesPanel(settings: Settings) {
     val app = context.applicationContext
     val st by GlassesController.state.collectAsState()
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(true) }
     var advanced by rememberSaveable { mutableStateOf(false) }
     var change by remember { mutableStateOf<Change?>(null) }
     var address by remember { mutableStateOf(settings.glassesAddress) }
@@ -122,7 +122,8 @@ internal fun GlassesPanel(settings: Settings) {
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Section("HUAWEI Eyewear")
+        EyewearDrawing()
+        Text("HUAWEI Eyewear", style = MaterialTheme.typography.titleLarge)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("HW2002-2S C1  ·  ブラック", style = MaterialTheme.typography.titleMedium)

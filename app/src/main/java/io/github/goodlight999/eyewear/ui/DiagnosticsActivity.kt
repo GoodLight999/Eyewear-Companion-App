@@ -112,8 +112,7 @@ private fun DiagnosticsScreen(settings: Settings) {
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         item {
-            Spacer(Modifier.height(12.dp))
-            Text("診断", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+            PageTitle("診断") { (context as? android.app.Activity)?.finish() }
             Text(
                 "${Build.MANUFACTURER} ${Build.MODEL}・Android ${Build.VERSION.RELEASE}（API ${Build.VERSION.SDK_INT}）・${Build.DISPLAY}",
                 fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,

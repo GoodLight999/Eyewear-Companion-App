@@ -89,7 +89,20 @@ class LooksAndStressTest {
 
     private fun tour(tag: String, pages: Int) {
         ActivityScenario.launch(MainActivity::class.java).use { sc ->
-            for (i in 0 until pages) { shoot("$tag-main-%02d".format(i)); scrollDown(sc) }
+            shoot("$tag-home")
+            for (tab in listOf("メガネ", "記録", "設定")) {
+                compose.onNodeWithText(tab).performClick()
+                shoot("$tag-$tab")
+            }
+            for (label in listOf("翻訳方式とAPIキー", "翻訳の設定", "読み上げ", "エージェント",
+                "呼び名と送信先", "端末のモデル", "処理とメモリ", "設定の移行", "権限と常駐")) {
+                scrollTo(label)
+                compose.onNodeWithText(label).performClick()
+                shoot("$tag-$label")
+                if (pages > 12) { scrollDown(sc); shoot("$tag-$label-more") }
+                sc.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+                compose.waitForIdle()
+            }
         }
         ActivityScenario.launch(DiagnosticsActivity::class.java).use { sc ->
             for (i in 0 until 6) { shoot("$tag-diag-%02d".format(i)); scrollDown(sc) }
@@ -136,6 +149,12 @@ class LooksAndStressTest {
 
     private fun scrollTo(text: String) = compose.onNode(hasScrollAction()).performScrollToNode(hasText(text))
 
+    private fun openModels() {
+        compose.onNodeWithText("設定").performClick()
+        scrollTo("端末のモデル")
+        compose.onNodeWithText("端末のモデル").performClick()
+    }
+
     private fun waitFor(ms: Long, cond: () -> Boolean): Boolean {
         val end = System.currentTimeMillis() + ms
         while (System.currentTimeMillis() < end) { if (cond()) return true; Thread.sleep(200) }
@@ -145,6 +164,7 @@ class LooksAndStressTest {
     @Test fun hammeringTheGetButtonRequestsEachFileOnce() {
         val vad = ModelCatalog.VAD
         ActivityScenario.launch(MainActivity::class.java).use { sc ->
+            openModels()
             scrollTo(vad.label)
             waitFor(5000) { ModelJobs.status.value[vad.id] != null }
             if (ModelJobs.status.value[vad.id] !is ModelStatus.Ready) {
@@ -162,6 +182,7 @@ class LooksAndStressTest {
 
     @Test fun bulkDownloadThenCancelAll() {
         ActivityScenario.launch(MainActivity::class.java).use {
+            openModels()
             scrollTo("選んでいるモデルをまとめて取得")
             repeat(3) { compose.onNodeWithText("選んでいるモデルをまとめて取得").performClick() }
             waitFor(20_000) { ModelJobs.busy.value.isEmpty() }
@@ -189,6 +210,7 @@ class LooksAndStressTest {
         sh("svc wifi disable")
         Thread.sleep(2000)
         ActivityScenario.launch(MainActivity::class.java).use {
+            openModels()
             scrollTo(spec.label)
             ModelJobs.download(context, spec)
             val waited = waitFor(20_000) { (ModelJobs.status.value[spec.id] as? ModelStatus.Downloading)?.note != null }
