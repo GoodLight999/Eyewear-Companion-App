@@ -15,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.StrokeCap
@@ -135,7 +136,7 @@ internal fun CompanionLayout(
                 }
                 holder.SaveableStateProvider(page.name) {
                     val state = rememberLazyListState()
-                    LazyColumn(Modifier.weight(1f).widthIn(max = 720.dp).fillMaxWidth().testTag("page-${page.name}"), state = state,
+                    LazyColumn(Modifier.weight(1f).widthIn(max = 720.dp).fillMaxWidth().clipToBounds().testTag("page-${page.name}"), state = state,
                         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         item {
@@ -154,7 +155,7 @@ internal fun CompanionLayout(
                 }
                 if (!rail && !keyboard && page in tabs) {
                     HorizontalDivider(color = colors.outlineVariant)
-                    Row(Modifier.fillMaxWidth().selectableGroup()) {
+                    Row(Modifier.fillMaxWidth().background(colors.surface).selectableGroup()) {
                         tabs.forEach { Tab(it, current, Modifier.weight(1f), go) }
                     }
                 }

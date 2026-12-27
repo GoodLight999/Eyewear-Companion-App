@@ -10,6 +10,8 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.performScrollToNode
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
@@ -91,13 +93,15 @@ class LooksAndStressTest {
         ActivityScenario.launch(MainActivity::class.java).use { sc ->
             shoot("$tag-home")
             for (tab in listOf("メガネ", "記録", "設定")) {
-                compose.onNodeWithText(tab).performClick()
+                compose.onNodeWithText(tab).assertIsDisplayed().performClick()
+                compose.waitForIdle()
                 shoot("$tag-$tab")
             }
             for (label in listOf("翻訳方式とAPIキー", "翻訳の設定", "読み上げ", "エージェント",
                 "呼び名と送信先", "端末のモデル", "処理とメモリ", "設定の移行", "権限と常駐")) {
                 scrollTo(label)
-                compose.onNodeWithText(label).performClick()
+                compose.onNodeWithText(label).performScrollTo().assertIsDisplayed().performClick()
+                compose.waitForIdle()
                 shoot("$tag-$label")
                 if (pages > 12) { scrollDown(sc); shoot("$tag-$label-more") }
                 sc.onActivity { it.onBackPressedDispatcher.onBackPressed() }
@@ -152,7 +156,7 @@ class LooksAndStressTest {
     private fun openModels() {
         compose.onNodeWithText("設定").performClick()
         scrollTo("端末のモデル")
-        compose.onNodeWithText("端末のモデル").performClick()
+        compose.onNodeWithText("端末のモデル").performScrollTo().assertIsDisplayed().performClick()
     }
 
     private fun waitFor(ms: Long, cond: () -> Boolean): Boolean {
@@ -227,7 +231,7 @@ class LooksAndStressTest {
             ModelJobs.download(context, spec)
             waitFor(10_000) { spec.id !in ModelJobs.busy.value }
             AppState.clear()
-            compose.onNodeWithText("翻訳を始める").performClick()
+            compose.onNodeWithText("翻訳を始める").performScrollTo().assertIsDisplayed().performClick()
             val ok = waitFor(15_000) { AppState.log.value.any { it.text.contains("まだ端末にありません") || it.text.contains("取得中") } }
             val log = AppState.log.value.joinToString("\n") { "${it.kind}: ${it.text}" }
             println(log)
