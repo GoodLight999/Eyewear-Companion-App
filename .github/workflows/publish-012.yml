@@ -1,0 +1,40 @@
+name: Publish v0.1.2
+on:
+  push:
+    branches: [publish/v0.1.2-538fdf72]
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    if: github.event.created && github.ref == 'refs/heads/publish/v0.1.2-538fdf72'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 538fdf725594c66a46654c1ddc20d45a4cd8302e
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 52119976921
+          github-token: ${{ github.token }}
+          path: dist
+
+      - name: 配布用の鍵で署名されているか確かめて公開する
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v0.1.2
+        run: |
+          set -euo pipefail
+          expected=$(sed -n 's/^expected=//p' scripts/sign-release.sh)
+          apk=$(find dist -name Eyewear-Companion.apk | head -1)
+          test -n "$apk"
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+          "$signer" verify --print-certs "$apk" | grep -q "certificate SHA-256 digest: $expected"
+          echo "2795baa76ea4ec2f4012830b781914632afab47616283677d7ad37984e257c73  $apk" | sha256sum -c -
+          notes="docs/releases/$TAG.md"
+          test -f "$notes"
+          gh release create "$TAG" "$apk" --target 538fdf725594c66a46654c1ddc20d45a4cd8302e --title "Eyewear Companion $TAG" --notes-file "$notes"
