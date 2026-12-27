@@ -124,4 +124,25 @@ class CompanionServiceTest {
         assertEquals("終了後に残った通知: ${shadowOf(nm).allNotifications.map { it.extras.getCharSequence(android.app.Notification.EXTRA_TEXT) }}",
             0, shadowOf(nm).allNotifications.size)
     }
+
+    @Test fun disablingAgentRemovesOnlyItsNotificationActionAndRejectsOldIntents() {
+        val svc = start(CompanionService.ACTION_TRANSLATE_STOP)
+        val nm = app.getSystemService(android.app.NotificationManager::class.java)
+        fun actions() = shadowOf(nm).allNotifications.lastOrNull()?.actions.orEmpty().map { it.title.toString() }
+        waitFor("通知にエージェントがある") { "エージェント" in actions() }
+        Settings(app).agentEnabled = false
+        CompanionService.applyAgentPreference(app)
+        waitFor("翻訳と終了だけ残る") { actions() == listOf("翻訳を始める", "終了") }
+        AppState.clear()
+        for ((i, action) in listOf(CompanionService.ACTION_AGENT, CompanionService.ACTION_SEND_TEXT).withIndex()) {
+            svc.onStartCommand(Intent(app, CompanionService::class.java).setAction(action)
+                .putExtra(CompanionService.EXTRA_TEXT, "disabled"), 0, i + 2)
+            idle()
+            assertEquals(Mode.IDLE, AppState.mode.value)
+        }
+        assertFalse(logged("disabled"))
+        Settings(app).agentEnabled = true
+        CompanionService.applyAgentPreference(app)
+        waitFor("通知の呼び出しが戻る") { "エージェント" in actions() }
+    }
 }

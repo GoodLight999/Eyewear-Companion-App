@@ -73,6 +73,10 @@ class Settings(context: Context, private val secrets: KeyVault = SecretStore(con
     private inline fun <reified E : Enum<E>> enum(name: String, def: E): E =
         runCatching { enumValueOf<E>(p.getString(name, def.name) ?: def.name) }.getOrDefault(def)
 
+    var agentEnabled: Boolean
+        get() = bool("agentEnabled", true)
+        set(v) = p.edit().putBoolean("agentEnabled", v).apply()
+
     var sourceLang: String
         get() = str("sourceLang", "en")
         set(v) = p.edit().putString("sourceLang", v).apply()

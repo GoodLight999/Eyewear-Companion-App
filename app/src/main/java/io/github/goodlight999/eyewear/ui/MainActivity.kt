@@ -118,12 +118,12 @@ class MainActivity : ComponentActivity() {
                     settings = settings,
                     askPermissions = {
                         permissions.launch(
-                            arrayOf(
-                                Manifest.permission.RECORD_AUDIO,
-                                Manifest.permission.POST_NOTIFICATIONS,
-                                Manifest.permission.BLUETOOTH_CONNECT,
-                                TermuxBridge.PERMISSION,
-                            )
+                            buildList {
+                                add(Manifest.permission.RECORD_AUDIO)
+                                if (android.os.Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+                                add(Manifest.permission.BLUETOOTH_CONNECT)
+                                if (settings.agentEnabled) add(TermuxBridge.PERMISSION)
+                            }.toTypedArray()
                         )
                     },
                 )
@@ -147,6 +147,7 @@ private fun granted(context: Context, permission: String) =
 @Composable
 private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
     val context = LocalContext.current
+    var agentEnabled by remember(settings) { mutableStateOf(settings.agentEnabled) }
     var engine by remember(settings) { mutableStateOf(settings.translateEngine) }
     val mode by AppState.mode.collectAsState()
     val status by AppState.status.collectAsState()
@@ -189,20 +190,22 @@ private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
                         Text(if (mode == Mode.TRANSLATING) "翻訳を止める" else "翻訳を始める")
                     }
                 }
-                item {
-                    HorizontalDivider(Modifier.padding(top = 14.dp), color = MaterialTheme.colorScheme.outlineVariant)
-                    Section("AI に依頼")
-                    Choice("通常の宛先", AgentTarget.entries.map { it.label to it }, settings.defaultTarget) {
-                        settings.defaultTarget = it
+                if (agentEnabled) {
+                    item {
+                        HorizontalDivider(Modifier.padding(top = 14.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                        Section("AI に依頼")
+                        Choice("通常の宛先", AgentTarget.entries.map { it.label to it }, settings.defaultTarget) {
+                            settings.defaultTarget = it
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(onClick = { agent() }, shape = MaterialTheme.shapes.medium,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+                            Text(if (mode == Mode.AGENT_LISTENING || mode == Mode.AGENT_WAITING)
+                                "依頼の処理を止める" else "エージェントに話す")
+                        }
                     }
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedButton(onClick = { agent() }, shape = MaterialTheme.shapes.medium,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
-                        Text(if (mode == Mode.AGENT_LISTENING || mode == Mode.AGENT_WAITING)
-                            "依頼の処理を止める" else "エージェントに話す")
-                    }
+                    item(key = "typed-command") { TypedCommand(context, mode) }
                 }
-                item { TypedCommand(context, mode) }
                 item {
                     if (!granted(context, Manifest.permission.RECORD_AUDIO) ||
                         !granted(context, Manifest.permission.BLUETOOTH_CONNECT)) {
@@ -220,14 +223,23 @@ private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
                 item { Destination(Page.ENGINE, engine.label, go) }
                 item { Destination(Page.TRANSLATION, "文体・発話の区切り・用語集", go) }
                 item { Destination(Page.VOICE, "${settings.voiceMode.label}　${settings.speechRate}%", go) }
-                item { Section("AI に依頼") }
-                item { Destination(Page.AGENT, settings.agentMic.label, go) }
-                item { Destination(Page.ROUTES, "通常の宛先　${settings.defaultTarget.label}", go) }
+                item(key = "agent-enabled") {
+                    Section("AI に依頼")
+                    Toggle("AIエージェントを使う", agentEnabled) {
+                        settings.agentEnabled = it
+                        agentEnabled = it
+                        CompanionService.applyAgentPreference(context)
+                    }
+                }
+                if (agentEnabled) {
+                    item { Destination(Page.AGENT, settings.agentMic.label, go) }
+                    item { Destination(Page.ROUTES, "通常の宛先　${settings.defaultTarget.label}", go) }
+                }
                 item { Section("オフライン") }
                 item { Destination(Page.MODELS, "選択・ダウンロード・削除", go) }
                 item { Destination(Page.PERFORMANCE, "スレッド数・モデルの解放", go) }
                 item { Section("アプリ") }
-                item { Destination(Page.SETUP, "マイク・Bluetooth・自動操作", go) }
+                item { Destination(Page.SETUP, if (agentEnabled) "マイク・Bluetooth・自動操作" else "マイク・Bluetooth", go) }
                 item { Destination(Page.BACKUP, "書き出し・読み込み", go) }
                 item { SetupRow("診断", "開く") {
                     context.startActivity(Intent(context, DiagnosticsActivity::class.java))
@@ -254,10 +266,10 @@ private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
             Page.VOICE -> item { VoiceSettings(settings) }
             Page.AGENT -> item { AgentSettings(settings) }
             Page.ROUTES -> item { RouteSettings(settings) }
-            Page.MODELS -> modelItems(settings, context)
+            Page.MODELS -> modelItems(settings, context, translationOnly = !agentEnabled)
             Page.PERFORMANCE -> item { PerformanceSettings(settings) }
             Page.BACKUP -> item { BackupSettings(settings) }
-            Page.SETUP -> item { Setup(askPermissions) }
+            Page.SETUP -> item { Setup(agentEnabled, askPermissions) }
             Page.LOG -> {
                 if (log.isEmpty()) item { Text("翻訳や依頼の記録はまだありません。") }
                 else item {
@@ -455,13 +467,13 @@ private fun PerformanceSettings(settings: Settings) {
     Toggle("翻訳を止めたら翻訳のモデルをメモリから外す（次に始めるとき読み込みに数秒かかる）", settings.releaseTranslateModelsOnStop) {
         settings.releaseTranslateModelsOnStop = it
     }
-    NumberField("エージェント用モデルを外すまでの分（0で外さない）", settings.unloadAgentAsrAfterMin) {
+    if (settings.agentEnabled) NumberField("エージェント用モデルを外すまでの分（0で外さない）", settings.unloadAgentAsrAfterMin) {
         settings.unloadAgentAsrAfterMin = it.coerceAtLeast(0)
     }
 }
 
 @Composable
-private fun Setup(askPermissions: () -> Unit) {
+private fun Setup(agentEnabled: Boolean, askPermissions: () -> Unit) {
     val context = LocalContext.current
     var tick by remember { mutableIntStateOf(0) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -474,9 +486,6 @@ private fun Setup(askPermissions: () -> Unit) {
             }
         }
     }
-    val auto = automationEnabled(context).also { tick }
-    val termux = TermuxBridge.installed(context)
-    val termuxOk = TermuxBridge.permitted(context).also { tick }
     val micOk = granted(context, Manifest.permission.RECORD_AUDIO).also { tick }
     val notifyOk = android.os.Build.VERSION.SDK_INT < 33 || granted(context, Manifest.permission.POST_NOTIFICATIONS).also { tick }
     val btOk = granted(context, Manifest.permission.BLUETOOTH_CONNECT).also { tick }
@@ -492,24 +501,29 @@ private fun Setup(askPermissions: () -> Unit) {
             Intent(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
         )
     }
-    SetupRow(if (auto) "自動操作: 有効" else "自動操作: 無効（ユーザー補助で有効に）", "設定を開く") {
-        context.startActivity(Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS))
-    }
-    SetupRow(
-        when { !termux -> "Termux: 未導入"; !termuxOk -> "Termux: 権限がまだ"; else -> "Termux: 使えます" },
-        "権限を許可",
-    ) { askPermissions() }
     SetupRow("電池の最適化から外す（MagicOS で止められないように）", "設定を開く") {
         context.startActivity(Intent(AndroidSettings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
     }
-    val overlay = AndroidSettings.canDrawOverlays(context).also { tick }
-    SetupRow(
-        "他のアプリの上に表示: ${if (overlay) "許可済み" else "まだ"}（渡すだけの経路で直接開くため）",
-        "設定を開く",
-    ) {
-        context.startActivity(
-            Intent(AndroidSettings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
-        )
+    if (agentEnabled) {
+        val auto = automationEnabled(context).also { tick }
+        val termux = TermuxBridge.installed(context)
+        val termuxOk = TermuxBridge.permitted(context).also { tick }
+        SetupRow(if (auto) "自動操作: 有効" else "自動操作: 無効（ユーザー補助で有効に）", "設定を開く") {
+            context.startActivity(Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+        SetupRow(
+            when { !termux -> "Termux: 未導入"; !termuxOk -> "Termux: 権限がまだ"; else -> "Termux: 使えます" },
+            "権限を許可",
+        ) { askPermissions() }
+        val overlay = AndroidSettings.canDrawOverlays(context).also { tick }
+        SetupRow(
+            "他のアプリの上に表示: ${if (overlay) "許可済み" else "まだ"}（渡すだけの経路で直接開くため）",
+            "設定を開く",
+        ) {
+            context.startActivity(
+                Intent(AndroidSettings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
+            )
+        }
     }
     SetupRow("常駐を終える", "終了") { CompanionService.send(context, CompanionService.ACTION_QUIT) }
 }

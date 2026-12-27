@@ -63,4 +63,16 @@ class AssistActivityTest {
         val b = launch(Intent.ACTION_VOICE_COMMAND)
         assertTrue(shadowOf(b).showWhenLocked)
     }
+
+    @Test fun disabledAgentIgnoresGlassesAndAssistWithoutOpeningTheLockScreen() {
+        Settings(app).agentEnabled = false
+        val a = launch(Intent.ACTION_VOICE_COMMAND)
+        assertFalse(shadowOf(a).showWhenLocked)
+        launch(Intent.ACTION_ASSIST)
+        CompanionService.send(app, CompanionService.ACTION_SEND_TEXT, "test")
+        assertNull(shadowOf(app).nextStartedService)
+        Settings(app).agentEnabled = true
+        launch(Intent.ACTION_ASSIST)
+        assertEquals(CompanionService.ACTION_AGENT, shadowOf(app).nextStartedService.action)
+    }
 }

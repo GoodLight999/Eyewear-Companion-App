@@ -53,6 +53,7 @@ internal fun BackupSettings(settings: Settings) {
             settings.importBackup(text)
         }
         result.onSuccess { r ->
+            io.github.goodlight999.eyewear.service.CompanionService.applyAgentPreference(context)
             val keys = when {
                 r.keysSaved == 0 && r.keysFailed == 0 -> ""
                 r.keysFailed == 0 -> "、API キー${r.keysSaved}件"

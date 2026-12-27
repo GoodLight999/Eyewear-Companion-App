@@ -19,6 +19,7 @@ import io.github.goodlight999.eyewear.MicSource
 import io.github.goodlight999.eyewear.Mode
 import io.github.goodlight999.eyewear.R
 import io.github.goodlight999.eyewear.Settings
+import io.github.goodlight999.eyewear.agent.AppHandoff
 import io.github.goodlight999.eyewear.TranslateEngine
 import io.github.goodlight999.eyewear.VoiceMode
 import io.github.goodlight999.eyewear.core.online.FailKind
@@ -158,6 +159,12 @@ class CompanionService : LifecycleService() {
         super.onStartCommand(intent, flags, startId)
         // 終了の途中に届いた命令は受けない（古い仕事の後片付けと新しい仕事が重ならないように）
         if (tearingDown) return START_NOT_STICKY
+        // 更新前の通知や、オフにする直前にキューに入った命令も無視する。
+        if (!settings.agentEnabled && (intent?.action == ACTION_AGENT || intent?.action == ACTION_SEND_TEXT ||
+                intent?.action == Intent.ACTION_MEDIA_BUTTON)) {
+            if (startId == 1) stopSelf(startId)
+            return START_NOT_STICKY
+        }
         try {
             goForeground()
         } catch (e: RuntimeException) {
@@ -721,6 +728,7 @@ class CompanionService : LifecycleService() {
     // ---------- エージェント ----------
 
     private fun startAgent(fromHeadset: Boolean = false, text: String? = null) {
+        if (!settings.agentEnabled) return
         if (agentJob != null) {
             if (text != null) {
                 AppState.add("未送信", "前の依頼を処理中です: $text")
@@ -762,7 +770,7 @@ class CompanionService : LifecycleService() {
             scope.launch(Dispatchers.Main.immediate) {
                 if (agentJob !== job) return@launch
                 agentJob = null
-                if (text == null) scheduleAgentAsrUnload()
+                if (text == null || !settings.agentEnabled) scheduleAgentAsrUnload()
                 if (translationRequested) startTranslation() else restoreAfterAgent()
             }
         }
@@ -898,9 +906,9 @@ class CompanionService : LifecycleService() {
     }
 
     private fun scheduleAgentAsrUnload() {
-        val min = settings.unloadAgentAsrAfterMin
-        if (min <= 0) return
+        val min = if (settings.agentEnabled) settings.unloadAgentAsrAfterMin else 0
         unloadJob?.cancel()
+        if (min <= 0 && settings.agentEnabled) return
         unloadJob = scope.launch {
             delay(min * 60_000L)
             modelLock.withLock {
@@ -946,7 +954,7 @@ class CompanionService : LifecycleService() {
                     AppState.recordInput("メディアボタン", "${KeyEvent.keyCodeToString(ev.keyCode)}（$act）")
                     return true
                 }
-                if (!settings.mediaButtonForAgent) return false
+                if (!settings.agentEnabled || !settings.mediaButtonForAgent) return false
                 if (ev.action != KeyEvent.ACTION_DOWN || ev.repeatCount > 0) return true
                 when (ev.keyCode) {
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK,
@@ -964,7 +972,7 @@ class CompanionService : LifecycleService() {
                 .setState(PlaybackStateCompat.STATE_PAUSED, 0, 1f)
                 .build()
         )
-        s.isActive = settings.mediaButtonForAgent
+        s.isActive = settings.agentEnabled && settings.mediaButtonForAgent
         session = s
         // 診断画面の入力テスト中だけ、メディアボタンを受け取れるようにする
         scope.launch {
@@ -973,7 +981,7 @@ class CompanionService : LifecycleService() {
     }
 
     fun refreshMediaSession() {
-        session?.isActive = settings.mediaButtonForAgent || AppState.inputTest.value
+        session?.isActive = (settings.agentEnabled && settings.mediaButtonForAgent) || AppState.inputTest.value
     }
 
     private fun goForeground() {
@@ -1017,7 +1025,9 @@ class CompanionService : LifecycleService() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .addAction(0, if (translationRequested) "翻訳を止める" else "翻訳を始める", action(ACTION_TRANSLATE_TOGGLE, 1))
-            .addAction(0, "エージェント", action(ACTION_AGENT, 2))
+            .apply {
+                if (settings.agentEnabled) addAction(0, "エージェント", action(ACTION_AGENT, 2))
+            }
             .addAction(0, "終了", action(ACTION_QUIT, 3))
             .build()
     }
@@ -1036,7 +1046,26 @@ class CompanionService : LifecycleService() {
         @Volatile var running: CompanionService? = null
             private set
 
+        // 設定画面とバックアップ復元で共用。翻訳用の録音・モデルは止めない。
+        fun applyAgentPreference(context: Context) {
+            val enabled = Settings(context).agentEnabled
+            if (!enabled) AppHandoff.clearNotifications(context)
+            val service = running ?: return
+            if (!enabled) {
+                val job = service.agentJob
+                if (job != null) {
+                    job.cancel()
+                    service.speaker.stop()
+                } else {
+                    service.scheduleAgentAsrUnload()
+                }
+            }
+            service.refreshMediaSession()
+            service.updateNotification()
+        }
+
         fun send(context: Context, action: String, text: String? = null, fromHeadset: Boolean = false) {
+            if ((action == ACTION_AGENT || action == ACTION_SEND_TEXT) && !Settings(context).agentEnabled) return
             val i = Intent(context, CompanionService::class.java).setAction(action)
             if (text != null) i.putExtra(EXTRA_TEXT, text)
             if (fromHeadset) i.putExtra(EXTRA_FROM_HEADSET, true)
