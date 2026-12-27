@@ -15,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -41,7 +42,7 @@ internal enum class Page(val title: String, val glyph: String? = null) {
 private val tabs = Page.entries.filter { it.glyph != null }
 
 @Composable
-private fun Symbol(data: String) {
+internal fun Symbol(data: String) {
     val path = remember(data) { PathParser().parsePathString(data).toPath() }
     val ink = LocalContentColor.current
     Canvas(Modifier.size(24.dp)) {
@@ -134,12 +135,18 @@ internal fun CompanionLayout(
                 }
                 holder.SaveableStateProvider(page.name) {
                     val state = rememberLazyListState()
-                    LazyColumn(Modifier.weight(1f).widthIn(max = 720.dp).fillMaxWidth(), state = state,
+                    LazyColumn(Modifier.weight(1f).widthIn(max = 720.dp).fillMaxWidth().testTag("page-${page.name}"), state = state,
                         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         item {
-                            PageTitle(when (page) { Page.HOME -> "Eyewear Companion"; Page.SETTINGS -> "アプリ設定"; Page.DEVICE -> "デバイス"; Page.LOG -> "活動記録"; else -> page.title },
-                                if (page in tabs) null else back)
+                            val title = when (page) {
+                                Page.HOME -> "Eyewear Companion"
+                                Page.SETTINGS -> "アプリ設定"
+                                Page.DEVICE -> "デバイス"
+                                Page.LOG -> "活動記録"
+                                else -> page.title
+                            }
+                            PageTitle(title, if (page in tabs) null else back)
                         }
                         body(page, go)
                         item { Spacer(Modifier.height(24.dp)) }

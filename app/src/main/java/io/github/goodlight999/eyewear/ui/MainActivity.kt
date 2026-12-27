@@ -12,6 +12,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
@@ -171,19 +176,23 @@ private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
             Page.HOME -> {
                 item {
                     Section("リアルタイム翻訳")
-                    Text(settings.translateEngine.label, style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    LanguagePicker("相手の言葉", settings.sourceLang) { settings.sourceLang = it }
-                    LanguagePicker("訳す先", settings.targetLang) { settings.targetLang = it }
+                    TextButton(onClick = { go(Page.ENGINE) }) {
+                        Text(settings.translateEngine.label)
+                        Symbol("M10 7 L15 12 L10 17")
+                    }
+                    LanguagePair(settings)
+                    Spacer(Modifier.height(12.dp))
                     Button(onClick = { translate() }, shape = MaterialTheme.shapes.medium,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp)) {
                         Text(if (mode == Mode.TRANSLATING) "翻訳を止める" else "翻訳を始める")
                     }
                 }
                 item {
+                    HorizontalDivider(Modifier.padding(top = 14.dp), color = MaterialTheme.colorScheme.outlineVariant)
                     Section("AI に依頼")
-                    Text("通常の宛先　${settings.defaultTarget.label}", style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Choice("通常の宛先", AgentTarget.entries.map { it.label to it }, settings.defaultTarget) {
+                        settings.defaultTarget = it
+                    }
                     Spacer(Modifier.height(10.dp))
                     OutlinedButton(onClick = { agent() }, shape = MaterialTheme.shapes.medium,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
@@ -233,10 +242,15 @@ private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
             Page.SETUP -> item { Setup(askPermissions) }
             Page.LOG -> {
                 if (log.isEmpty()) item { Text("翻訳や依頼の記録はまだありません。") }
-                else item { SetupRow("全${log.size}件", "消す") { AppState.clear() } }
+                else item {
+                    var confirm by remember { mutableStateOf(false) }
+                    SetupRow("全${log.size}件", "消す") { confirm = true }
+                    if (confirm) Confirm("記録を消しますか？", "表示中の記録をすべて消します。", "消す",
+                        { confirm = false }) { confirm = false; AppState.clear() }
+                }
                 items(log.reversed()) { line ->
                     Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-                        Text("${line.time}  ${line.kind}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("${line.time}  ${line.kind}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(line.text)
                     }
                 }
@@ -261,7 +275,7 @@ private fun TranslationSettings(settings: Settings) {
     ) { settings.segmentSilenceMs = it }
     Text(
         "短くすると早く訳し始めますが、文の途中の息つぎで切れやすくなります。次に翻訳を始めたときから効きます。",
-        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     TextArea("場面の説明（任意）", settings.context) { settings.context = it }
     TextArea("用語集（1行に「原語 => 訳語」）", settings.glossary) { settings.glossary = it }
@@ -274,7 +288,7 @@ private fun VoiceSettings(settings: Settings) {
     DisposableEffect(Unit) { onDispose { speaker.release() } }
     Text(
         "翻訳中は、メガネのマイクで聞き、訳も通話の経路で読み上げます。メガネの通話経路を開けないときだけ、スマホのマイクと音楽の経路を使います。",
-        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     Toggle("訳をメガネで読み上げる", settings.speakTranslation) { settings.speakTranslation = it }
     Choice("読み上げる声", VoiceMode.entries.map { it.label to it }, settings.voiceMode) { settings.voiceMode = it }
@@ -312,7 +326,7 @@ private fun VoiceSettings(settings: Settings) {
     Text(
         reading?.let { "いまの周りの音: %.0f dB（自動で +%.1f dB）".format(it.noiseDb, it.boostDb) }
             ?: "周りの音は、翻訳中にマイクの音から測ります。手動の音量に上乗せし、全体は +12dB までです。",
-        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     TextButton(onClick = {
         sample()
@@ -368,7 +382,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.modelItems(settings: 
         Choice("翻訳モデル", named(ModelCatalog.TRANSLATORS), settings.translatorModel) { settings.translatorModel = it }
         Text(
             "選んだモデルがまだ使えないときは、同じ種類で保存済みのものを使って翻訳を始めます。",
-            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
     item {
@@ -400,7 +414,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.modelItems(settings: 
         }
         Text(
             "取得は Wi-Fi のときだけ進みます。画面を閉じても続き、終わると通知に出ます。",
-            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
     items(ModelCatalog.ALL, key = { it.id }) { spec ->
@@ -576,7 +590,7 @@ internal fun PercentSlider(label: String, initial: Int, range: IntRange, hint: S
     var v by remember { mutableIntStateOf(initial.coerceIn(range)) }
     Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
         Text("$label: $v%")
-        Text(hint, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(hint, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Slider(
             value = v.toFloat(),
             onValueChange = { v = ((it / 10).roundToInt() * 10).coerceIn(range) },
@@ -639,15 +653,16 @@ private fun FieldLabel(label: String) {
 
 @Composable
 internal fun <T> Choice(label: String, options: List<Pair<String, T>>, initial: T, onChange: (T) -> Unit) {
-    var current by remember { mutableStateOf(initial) }
+    var current by remember(initial) { mutableStateOf(initial) }
     var open by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f))
         // 選んだ値は幅の半分までにして折り返す（長い値で項目名が1文字幅に潰れないように）
         Column(Modifier.weight(1f, fill = false), horizontalAlignment = Alignment.End) {
             TextButton(onClick = { open = true }) {
-                // 押すと選べることが分かるよう、下向きの印をつける
-                Text((options.firstOrNull { it.second == current }?.first ?: "—") + " ▾", textAlign = TextAlign.End)
+                Text(options.firstOrNull { it.second == current }?.first ?: "—",
+                    Modifier.weight(1f, fill = false), textAlign = TextAlign.End)
+                Symbol("M7 10 L12 15 L17 10")
             }
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 for ((name, value) in options) {
@@ -661,6 +676,58 @@ internal fun <T> Choice(label: String, options: List<Pair<String, T>>, initial: 
 }
 
 @Composable
-internal fun LanguagePicker(label: String, initial: String, onChange: (String) -> Unit) {
-    Choice(label, Languages.ALL.map { it.label to it.plamo }, initial, onChange)
+private fun LanguagePair(settings: Settings) {
+    var source by remember { mutableStateOf(settings.sourceLang) }
+    var target by remember { mutableStateOf(settings.targetLang) }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val stacked = maxWidth < 300.dp || LocalDensity.current.fontScale > 1.35f
+        val swap: @Composable () -> Unit = {
+            IconButton(
+                modifier = Modifier.semantics { contentDescription = "言語を入れ替える" },
+                onClick = {
+                    val oldSource = source
+                    source = target
+                    target = oldSource
+                    settings.sourceLang = source
+                    settings.targetLang = target
+                },
+            ) {
+                Symbol(if (stacked) "M8 20 V4 L4 8 M16 4 V20 L20 16" else "M3 8 H21 L17 4 M21 16 H3 L7 20")
+            }
+        }
+        if (stacked) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                LanguageMenu("相手の言葉", source, Modifier.fillMaxWidth()) { source = it; settings.sourceLang = it }
+                swap()
+                LanguageMenu("訳す先", target, Modifier.fillMaxWidth()) { target = it; settings.targetLang = it }
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                LanguageMenu("相手の言葉", source, Modifier.weight(1f)) { source = it; settings.sourceLang = it }
+                swap()
+                LanguageMenu("訳す先", target, Modifier.weight(1f)) { target = it; settings.targetLang = it }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LanguageMenu(label: String, code: String, modifier: Modifier, select: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Column(modifier.clickable(role = Role.Button) { open = true }.padding(vertical = 6.dp)) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(Languages.byPlamo(code).label, Modifier.weight(1f, fill = false),
+                style = MaterialTheme.typography.titleLarge)
+            Symbol("M7 10 L12 15 L17 10")
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            Languages.ALL.forEach { language ->
+                DropdownMenuItem(text = { Text(language.label) }, onClick = {
+                    select(language.plamo)
+                    open = false
+                })
+            }
+        }
+    }
 }

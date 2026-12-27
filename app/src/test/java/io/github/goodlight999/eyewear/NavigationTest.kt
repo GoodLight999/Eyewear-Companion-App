@@ -7,6 +7,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import io.github.goodlight999.eyewear.ui.MainActivity
 import org.junit.Rule
+import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -14,6 +15,19 @@ import org.robolectric.RobolectricTestRunner
 @RunWith(RobolectricTestRunner::class)
 class NavigationTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+
+    @Test fun swappingLanguagesPersistsBothDirections() {
+        val settings = Settings(compose.activity)
+        val before = settings.sourceLang to settings.targetLang
+        compose.onNodeWithContentDescription("言語を入れ替える").performClick()
+        compose.runOnIdle {
+            assertEquals(before.second to before.first, settings.sourceLang to settings.targetLang)
+        }
+        compose.onNodeWithContentDescription("言語を入れ替える").performClick()
+        compose.runOnIdle {
+            assertEquals(before, settings.sourceLang to settings.targetLang)
+        }
+    }
 
     @Test fun settingsAreSeparateAndBackReturnsToHome() {
         compose.onNodeWithText("翻訳を始める").assertExists()
