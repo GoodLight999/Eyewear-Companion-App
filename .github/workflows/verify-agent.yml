@@ -1,0 +1,67 @@
+name: Verify optional agent
+on:
+  push:
+    branches: [preview/verify-agent-27024b1a]
+permissions:
+  contents: read
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: sherpa-onnx の AAR を取る
+        run: |
+          mkdir -p app/libs
+          curl -fsSL -o app/libs/sherpa-onnx-2.0.4.aar \
+            https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-2.0.4.aar
+      - name: エミュレータの置き場所を空ける
+        # ランナーの空きが3GB弱しかなく、エミュレータの作業領域（約7GB）が作れないため、使わない道具を消す
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          df -h /home
+      - name: KVM を使えるようにする
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: 試験用の APK を先に作る
+        run: ./gradlew --no-daemon -Peyewear.extraAbi=x86_64 :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: エミュレータで画面と入口を動かす
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          disk-size: 4096M
+          script: |
+            adb shell wm size 1080x2340
+            adb shell wm density 420
+            ./gradlew --no-daemon -Peyewear.extraAbi=x86_64 -Pandroid.testInstrumentationRunnerArguments.class=io.github.goodlight999.eyewear.LooksAndStressTest#optionalAgent :app:connectedDebugAndroidTest || touch /tmp/android-tests-failed
+            adb pull /sdcard/Download/eyewear-shots shots || true
+            python3 scripts/print-test-results.py app/build/outputs/androidTest-results
+            test ! -f /tmp/android-tests-failed || (adb logcat -d -b crash; adb logcat -d | grep -iE "eyewear|AndroidRuntime|ForegroundService|AudioRecord|TestRunner" | tail -300; exit 1)
+      - name: 画面写真を一覧にまとめて記録にも出す
+        if: always()
+        run: |
+          test -d shots || exit 0
+          python3 -m pip install --quiet pillow
+          python3 scripts/contact-sheets.py shots sheets
+      - name: 画面写真を残す（ライト・ダーク・大きい文字・横向き）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-screens
+          path: |
+            shots/
+            sheets/
+          retention-days: 7
+          if-no-files-found: ignore

@@ -239,4 +239,31 @@ class LooksAndStressTest {
             assertTrue(log, AppState.log.value.none { it.kind == "起動失敗" })
         }
     }
+
+    @Test fun optionalAgent() {
+        configure(night = true, font = 1f, landscape = false)
+        ActivityScenario.launch(MainActivity::class.java).use { sc ->
+            fun toggle() {
+                compose.onNodeWithText("設定").performClick()
+                val label = "AIエージェントを使う"
+                scrollTo(label)
+                compose.onNodeWithText(label).performScrollTo().assertIsDisplayed().performClick()
+                compose.waitForIdle()
+            }
+            toggle()
+            shoot("off-settings")
+            compose.onNodeWithText("ホーム").performClick()
+            compose.waitForIdle()
+            sc.recreate()
+            compose.onNodeWithText("翻訳を始める").assertIsDisplayed()
+            compose.onNodeWithText("AI に依頼").assertDoesNotExist()
+            assertTrue(!Settings(context).agentEnabled)
+            shoot("off-home")
+            toggle()
+            compose.onNodeWithText("ホーム").performClick()
+            scrollTo("エージェントに話す")
+            compose.onNodeWithText("エージェントに話す").assertIsDisplayed()
+            shoot("on-home")
+        }
+    }
 }
