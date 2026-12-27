@@ -4,6 +4,9 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performScrollTo
 import io.github.goodlight999.eyewear.ui.MainActivity
 import org.junit.Rule
@@ -29,9 +32,30 @@ class NavigationTest {
         }
     }
 
+    @Test fun switchingEnginesChangesTheControlsOnTheSamePage() {
+        val device = TranslateEngine.DEVICE.label
+        val online = TranslateEngine.ONLINE_FREE.label
+        val download = "翻訳に必要なモデルをダウンロード"
+        val keys = "API キー（オンライン翻訳用）"
+        compose.onNodeWithText(device).performClick()
+        compose.onNodeWithText("翻訳の書き起こし").assertExists()
+        compose.onNodeWithText("翻訳モデル").assertExists()
+        compose.onNodeWithText(keys).assertDoesNotExist()
+        compose.onNodeWithText(device).performClick()
+        compose.onNodeWithText(online).performClick()
+        compose.onNodeWithText(keys).assertExists()
+        compose.onNodeWithText("翻訳モデル").assertDoesNotExist()
+        compose.onNodeWithText(online).performClick()
+        compose.onNodeWithText(device).performClick()
+        compose.onNodeWithText(keys).assertDoesNotExist()
+        compose.onNodeWithText("エージェントの書き起こし").assertDoesNotExist()
+        compose.onNodeWithTag("page-ENGINE").performScrollToNode(hasText(download))
+        compose.onNodeWithText(download).assertExists()
+    }
+
     @Test fun settingsAreSeparateAndBackReturnsToHome() {
         compose.onNodeWithText("翻訳を始める").assertExists()
-        compose.onNodeWithText("翻訳方式とAPIキー").assertDoesNotExist()
+        compose.onNodeWithText("翻訳方式").assertDoesNotExist()
         compose.onNodeWithText("設定").performClick()
         compose.onNodeWithText("翻訳の設定").performScrollTo().performClick()
         compose.onNodeWithText("日本語の文体").assertExists()

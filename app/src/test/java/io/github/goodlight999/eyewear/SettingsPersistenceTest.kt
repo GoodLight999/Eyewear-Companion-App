@@ -97,10 +97,16 @@ class SettingsPersistenceTest {
         assertEquals("sk-left-early-1234567890", Settings(app, PlainVault(app)).apiKey(ApiKeys.OPENAI))
     }
 
-    @Test fun keyFieldsAndTheSaveButtonShowEvenWithDeviceTranslation() {
-        // 端末の翻訳を選んでいるときも、キーの欄と「貼り付けて保存」は出る（1012 では隠れていた）
-        val s = Settings(app, PlainVault(app)).apply { translateEngine = TranslateEngine.DEVICE }
-        compose.setContent { io.github.goodlight999.eyewear.ui.OnlineTranslateSettings(s) }
+    @Test fun deviceTranslationDoesNotComposeOnlineCredentials() {
+        val s = Settings(app, PlainVault(app))
+        compose.setContent { io.github.goodlight999.eyewear.ui.OnlineTranslateSettings(s, TranslateEngine.DEVICE) }
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+        compose.onNodeWithText("API キー（オンライン翻訳用）").assertDoesNotExist()
+    }
+
+    @Test fun onlineTranslationKeepsAllThreeKeyFields() {
+        val s = Settings(app, PlainVault(app)).apply { translateEngine = TranslateEngine.ONLINE_FREE }
+        compose.setContent { io.github.goodlight999.eyewear.ui.OnlineTranslateSettings(s, s.translateEngine) }
         assertEquals(3, compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().size)
         assertEquals(3, compose.onAllNodesWithText("貼り付けて保存").fetchSemanticsNodes().size)
         assertEquals(3, compose.onAllNodesWithText("○ まだ入っていません").fetchSemanticsNodes().size)

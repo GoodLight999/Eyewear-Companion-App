@@ -35,7 +35,7 @@ internal enum class Page(val title: String, val glyph: String? = null) {
     DEVICE("メガネ", "M2 11 L4 5 H6 M22 11 L20 5 H18 M2 11 H10 V14 A4 4 0 0 1 2 14 Z M14 11 H22 V14 A4 4 0 0 1 14 14 Z M10 12 Q12 10 14 12"),
     LOG("記録", "M3 10 A9 9 0 1 1 4 16 M3 5 V10 H8 M12 7 V12 L16 14"),
     SETTINGS("設定", "M3 7 H7 M11 7 H21 M3 17 H13 M17 17 H21 M7 7 A2 2 0 1 0 11 7 A2 2 0 1 0 7 7 M13 17 A2 2 0 1 0 17 17 A2 2 0 1 0 13 17"),
-    TRANSLATION("翻訳の設定"), ENGINE("翻訳方式とAPIキー"), VOICE("読み上げ"),
+    TRANSLATION("翻訳の設定"), ENGINE("翻訳方式"), VOICE("読み上げ"),
     AGENT("エージェント"), ROUTES("呼び名と送信先"), MODELS("端末のモデル"),
     PERFORMANCE("処理とメモリ"), BACKUP("設定の移行"), SETUP("権限と常駐")
 }
