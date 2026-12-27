@@ -65,7 +65,7 @@ internal fun GlassesPanel(settings: Settings) {
     val app = context.applicationContext
     val st by GlassesController.state.collectAsState()
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(true) }
     var advanced by rememberSaveable { mutableStateOf(false) }
     var change by remember { mutableStateOf<Change?>(null) }
     var address by remember { mutableStateOf(settings.glassesAddress) }
@@ -122,33 +122,47 @@ internal fun GlassesPanel(settings: Settings) {
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Section("HUAWEI Eyewear")
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("HW2002-2S C1  ·  ブラック", style = MaterialTheme.typography.titleMedium)
-                Text(when {
-                    !permitted -> "近くのデバイスへのアクセスが必要です"
-                    suggestion != null -> "接続中の機器  ${suggestion.first}"
-                    target == null -> "Bluetooth でペアリングし、機器を選択してください"
-                    connected -> "${target.first}  ·  音楽用の接続あり"
-                    else -> "${target.first}  ·  音楽用の接続なし"
-                }, color = muted, fontSize = 13.sp)
-            }
-            androidx.compose.foundation.layout.Box(Modifier.weight(1f, fill = false), contentAlignment = Alignment.CenterEnd) {
-                when {
-                    !permitted -> Button(onClick = { permission.launch(Manifest.permission.BLUETOOTH_CONNECT) }) { Text("許可") }
-                    suggestion != null -> TextButton(enabled = !st.busy, onClick = {
-                        GlassesController.select(app, suggestion.second)
-                        address = suggestion.second
-                        GlassesController.readAll(app)
-                    }) { Text("メガネに指定") }
-                    target == null -> TextButton(onClick = { expanded = true }) { Text("機器を選択") }
-                    else -> OutlinedButton(enabled = !st.busy, onClick = { GlassesController.readAll(app) }) {
-                        Text(if (st.busy) "通信中" else "更新")
-                    }
+        EyewearDrawing()
+        val deviceAction: @Composable () -> Unit = {
+            when {
+                !permitted -> Button(onClick = { permission.launch(Manifest.permission.BLUETOOTH_CONNECT) }) { Text("許可") }
+                suggestion != null -> TextButton(enabled = !st.busy, onClick = {
+                    GlassesController.select(app, suggestion.second)
+                    address = suggestion.second
+                    GlassesController.readAll(app)
+                }) { Text("メガネに指定") }
+                target == null -> TextButton(onClick = { expanded = true }) { Text("機器を選択") }
+                else -> OutlinedButton(enabled = !st.busy, onClick = { GlassesController.readAll(app) }) {
+                    Text(if (st.busy) "通信中" else "更新")
                 }
             }
         }
+        val title: @Composable () -> Unit = {
+            Text("HUAWEI Eyewear", style = MaterialTheme.typography.titleLarge)
+        }
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+            if (maxWidth >= ((if (suggestion != null || target == null) 360 else 300) * fontScale).dp) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).padding(end = 8.dp)) { title() }
+                    deviceAction()
+                }
+            } else {
+                Column(Modifier.fillMaxWidth()) {
+                    title()
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { deviceAction() }
+                }
+            }
+        }
+        Text("HW2002-2S C1  ·  ブラック", style = MaterialTheme.typography.titleMedium)
+        Text(when {
+            !permitted -> "近くのデバイスへのアクセスが必要です"
+            suggestion != null -> "接続中の機器  ${suggestion.first}"
+            target == null -> "Bluetooth でペアリングし、機器を選択してください"
+            connected -> "${target.first}  ·  音楽用の接続あり"
+            else -> "${target.first}  ·  音楽用の接続なし"
+        }, color = muted, fontSize = 13.sp)
         val b = st.battery.takeIf { fresh }
         if (b?.left != null || b?.right != null) {
             Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {

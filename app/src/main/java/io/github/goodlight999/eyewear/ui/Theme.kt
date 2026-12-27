@@ -10,85 +10,104 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 
-// 暗いとき: 黒板と白墨。明るいとき: 生成りの紙と墨。強調色は一色（琥珀）だけ。
-private val Board = Color(0xFF1C2326)
-private val BoardRaised = Color(0xFF263034)
-private val Chalk = Color(0xFFE8E3D8)
-private val ChalkDim = Color(0xFF9FA7A3)
-private val Amber = Color(0xFFE0A84A)
-private val Rust = Color(0xFFD9785B)
-
-private val Paper = Color(0xFFF4F1EA)
-private val PaperRaised = Color(0xFFE8E3D8)
-private val Ink = Color(0xFF1C2326)
-private val InkDim = Color(0xFF4A5458)
-private val AmberDeep = Color(0xFF8A5A0F)
-private val RustDeep = Color(0xFFA8432A)
-
-private val Dark = darkColorScheme(
-    primary = Amber,
-    onPrimary = Board,
-    secondary = ChalkDim,
-    onSecondary = Board,
-    primaryContainer = Color(0xFF4A3A1C),
-    onPrimaryContainer = Chalk,
-    secondaryContainer = Color(0xFF34424A),
-    onSecondaryContainer = Chalk,
-    tertiary = ChalkDim,
-    onTertiary = Board,
-    tertiaryContainer = Color(0xFF34424A),
-    onTertiaryContainer = Chalk,
-    background = Board,
-    onBackground = Chalk,
-    surface = Board,
-    onSurface = Chalk,
-    surfaceVariant = BoardRaised,
-    onSurfaceVariant = ChalkDim,
-    surfaceContainer = BoardRaised,
-    surfaceContainerHigh = BoardRaised,
-    surfaceContainerHighest = Color(0xFF2E393E),
-    outline = Color(0xFF55636A),
-    outlineVariant = Color(0xFF3B474C),
-    error = Rust,
-    onError = Board,
-)
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Shapes
+import androidx.compose.material3.Typography
+import androidx.compose.ui.text.font.FontWeight
 
 private val Light = lightColorScheme(
-    primary = AmberDeep,
-    onPrimary = Paper,
-    secondary = InkDim,
-    onSecondary = Paper,
-    primaryContainer = Color(0xFFF0DDB8),
-    onPrimaryContainer = Ink,
-    secondaryContainer = Color(0xFFD9D3C6),
-    onSecondaryContainer = Ink,
-    tertiary = InkDim,
-    onTertiary = Paper,
-    tertiaryContainer = Color(0xFFD9D3C6),
-    onTertiaryContainer = Ink,
-    background = Paper,
-    onBackground = Ink,
-    surface = Paper,
-    onSurface = Ink,
-    surfaceVariant = PaperRaised,
-    onSurfaceVariant = InkDim,
-    surfaceContainer = PaperRaised,
-    surfaceContainerHigh = PaperRaised,
-    surfaceContainerHighest = Color(0xFFDDD7CA),
-    outline = Color(0xFF7A8488),
-    outlineVariant = Color(0xFFC9C3B6),
-    error = RustDeep,
-    onError = Paper,
+    primary = Color(0xFF006B62),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFC7F4EB),
+    onPrimaryContainer = Color(0xFF003E38),
+    secondary = Color(0xFF445F60),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFDBE9E9),
+    onSecondaryContainer = Color(0xFF142F30),
+    tertiary = Color(0xFF435D70),
+    onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFDBECFA),
+    onTertiaryContainer = Color(0xFF122E40),
+    background = Color(0xFFFBFCFC),
+    onBackground = Color(0xFF141C20),
+    surface = Color(0xFFFBFCFC),
+    onSurface = Color(0xFF141C20),
+    surfaceVariant = Color(0xFFE7EDED),
+    onSurfaceVariant = Color(0xFF465659),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFF3F6F6),
+    surfaceContainer = Color(0xFFEDF2F2),
+    surfaceContainerHigh = Color(0xFFE8EEEE),
+    surfaceContainerHighest = Color(0xFFE1E8E8),
+    outline = Color(0xFF6D7C7F),
+    outlineVariant = Color(0xFFD9E1E1),
+    error = Color(0xFFB3261E),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFFDFDB),
+    onErrorContainer = Color(0xFF721210),
+    inverseSurface = Color(0xFF233034),
+    inverseOnSurface = Color(0xFFF1F6F6),
+    inversePrimary = Color(0xFF80DECF),
+    surfaceBright = Color(0xFFFFFFFF),
+    surfaceDim = Color(0xFFDCE4E4),
 )
 
-/**
- * 端末の表示（ライト / ダーク）に合わせる。
- * 画面全体を Surface で包み、文字の色と下地の色を必ずテーマから取る
- * （包まないと文字が既定の黒になり、ダークの下地で読めなくなる）。
- */
+private val Dark = darkColorScheme(
+    primary = Color(0xFF77DFCD),
+    onPrimary = Color(0xFF003731),
+    primaryContainer = Color(0xFF104E48),
+    onPrimaryContainer = Color(0xFFC0F7EC),
+    secondary = Color(0xFFB6CECE),
+    onSecondary = Color(0xFF1F3435),
+    secondaryContainer = Color(0xFF324747),
+    onSecondaryContainer = Color(0xFFD8EAEA),
+    tertiary = Color(0xFFAACCE3),
+    onTertiary = Color(0xFF102E40),
+    tertiaryContainer = Color(0xFF284257),
+    onTertiaryContainer = Color(0xFFD8EDFF),
+    background = Color(0xFF101416),
+    onBackground = Color(0xFFE9F0F1),
+    surface = Color(0xFF101416),
+    onSurface = Color(0xFFE9F0F1),
+    surfaceVariant = Color(0xFF293235),
+    onSurfaceVariant = Color(0xFFB0BEC1),
+    surfaceContainerLowest = Color(0xFF090E10),
+    surfaceContainerLow = Color(0xFF171D20),
+    surfaceContainer = Color(0xFF1C2326),
+    surfaceContainerHigh = Color(0xFF232B2E),
+    surfaceContainerHighest = Color(0xFF30393C),
+    outline = Color(0xFF859497),
+    outlineVariant = Color(0xFF344043),
+    error = Color(0xFFFFADA5),
+    onError = Color(0xFF53110C),
+    errorContainer = Color(0xFF6A221E),
+    onErrorContainer = Color(0xFFFFDAD6),
+    inverseSurface = Color(0xFFE9F0F1),
+    inverseOnSurface = Color(0xFF20282B),
+    inversePrimary = Color(0xFF006B62),
+    surfaceBright = Color(0xFF353D40),
+    surfaceDim = Color(0xFF101416),
+)
+
+private val type = Typography().run {
+    copy(
+        titleLarge = titleLarge.copy(fontSize = 24.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold),
+        titleMedium = titleMedium.copy(fontSize = 17.sp, lineHeight = 25.sp),
+        bodyLarge = bodyLarge.copy(lineHeight = 25.sp),
+        labelLarge = labelLarge.copy(fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold),
+    )
+}
+
+private val shapes = Shapes(
+    extraSmall = RoundedCornerShape(6.dp), small = RoundedCornerShape(8.dp),
+    medium = RoundedCornerShape(12.dp), large = RoundedCornerShape(16.dp),
+)
+
 @Composable
 fun EyewearTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = if (dark) Dark else Light) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background, content = content)
+    MaterialTheme(colorScheme = if (dark) Dark else Light, typography = type, shapes = shapes) {
+        Surface(Modifier.fillMaxSize(), content = content)
     }
 }

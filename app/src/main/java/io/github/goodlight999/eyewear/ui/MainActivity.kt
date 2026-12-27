@@ -12,6 +12,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
@@ -21,7 +26,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -140,281 +149,345 @@ private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
     val mode by AppState.mode.collectAsState()
     val status by AppState.status.collectAsState()
     val log by AppState.log.collectAsState()
-    val modelStatus by ModelJobs.status.collectAsState()
-    val modelBusy by ModelJobs.busy.collectAsState()
-    var tick by remember { mutableIntStateOf(0) }
+    // スクロールで先頭行が画面外に出ても、ダウンロードの監視を続ける。
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    // 画面が見えているあいだだけ、1秒ごとに取得の状況と権限を読み直す（裏に回ったら止める）
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
                 ModelJobs.refresh(context)
+                delay(1000)
+            }
+        }
+    }
+    val active = when (mode) {
+        Mode.IDLE -> null
+        Mode.TRANSLATING -> "翻訳中"
+        Mode.AGENT_LISTENING -> "聞いています"
+        Mode.AGENT_WAITING -> "返事を待っています"
+    }
+    fun translate() = CompanionService.send(context, if (mode == Mode.TRANSLATING)
+        CompanionService.ACTION_TRANSLATE_STOP else CompanionService.ACTION_TRANSLATE_START)
+    fun agent() = CompanionService.send(context, CompanionService.ACTION_AGENT)
+
+    CompanionLayout(active?.let { if (status.isBlank()) it else "$it　$status" }, stop = {
+        if (mode == Mode.TRANSLATING) translate() else if (mode != Mode.IDLE) agent()
+    }) { page, go ->
+        when (page) {
+            Page.HOME -> {
+                item {
+                    Section("リアルタイム翻訳")
+                    TextButton(onClick = { go(Page.ENGINE) }) {
+                        Text(settings.translateEngine.label)
+                        Symbol("M10 7 L15 12 L10 17")
+                    }
+                    LanguagePair(settings)
+                    Spacer(Modifier.height(12.dp))
+                    Button(onClick = { translate() }, shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp)) {
+                        Text(if (mode == Mode.TRANSLATING) "翻訳を止める" else "翻訳を始める")
+                    }
+                }
+                item {
+                    HorizontalDivider(Modifier.padding(top = 14.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                    Section("AI に依頼")
+                    Choice("通常の宛先", AgentTarget.entries.map { it.label to it }, settings.defaultTarget) {
+                        settings.defaultTarget = it
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(onClick = { agent() }, shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+                        Text(if (mode == Mode.AGENT_LISTENING || mode == Mode.AGENT_WAITING)
+                            "依頼の処理を止める" else "エージェントに話す")
+                    }
+                }
+                item { TypedCommand(context, mode) }
+                item {
+                    if (!granted(context, Manifest.permission.RECORD_AUDIO) ||
+                        !granted(context, Manifest.permission.BLUETOOTH_CONNECT)) {
+                        Destination(Page.SETUP, "マイクとBluetoothの許可を確認", go)
+                    }
+                    log.lastOrNull()?.let { line ->
+                        Section("最新の記録")
+                        Text(line.text, maxLines = 4, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            Page.DEVICE -> item { GlassesPanel(settings) }
+            Page.SETTINGS -> {
+                item { Section("音声と翻訳") }
+                item { Destination(Page.ENGINE, settings.translateEngine.label, go) }
+                item { Destination(Page.TRANSLATION, "文体・発話の区切り・用語集", go) }
+                item { Destination(Page.VOICE, "${settings.voiceMode.label}　${settings.speechRate}%", go) }
+                item { Section("AI に依頼") }
+                item { Destination(Page.AGENT, settings.agentMic.label, go) }
+                item { Destination(Page.ROUTES, "通常の宛先　${settings.defaultTarget.label}", go) }
+                item { Section("オフライン") }
+                item { Destination(Page.MODELS, "選択・ダウンロード・削除", go) }
+                item { Destination(Page.PERFORMANCE, "スレッド数・モデルの解放", go) }
+                item { Section("アプリ") }
+                item { Destination(Page.SETUP, "マイク・Bluetooth・自動操作", go) }
+                item { Destination(Page.BACKUP, "書き出し・読み込み", go) }
+                item { SetupRow("診断", "開く") {
+                    context.startActivity(Intent(context, DiagnosticsActivity::class.java))
+                } }
+            }
+            Page.ENGINE -> item { OnlineTranslateSettings(settings) }
+            Page.TRANSLATION -> item { TranslationSettings(settings) }
+            Page.VOICE -> item { VoiceSettings(settings) }
+            Page.AGENT -> item { AgentSettings(settings) }
+            Page.ROUTES -> item { RouteSettings(settings) }
+            Page.MODELS -> modelItems(settings, context)
+            Page.PERFORMANCE -> item { PerformanceSettings(settings) }
+            Page.BACKUP -> item { BackupSettings(settings) }
+            Page.SETUP -> item { Setup(askPermissions) }
+            Page.LOG -> {
+                if (log.isEmpty()) item { Text("翻訳や依頼の記録はまだありません。") }
+                else item {
+                    var confirm by remember { mutableStateOf(false) }
+                    SetupRow("全${log.size}件", "消す") { confirm = true }
+                    if (confirm) Confirm("記録を消しますか？", "表示中の記録をすべて消します。", "消す",
+                        { confirm = false }) { confirm = false; AppState.clear() }
+                }
+                items(log.reversed()) { line ->
+                    Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                        Text("${line.time}  ${line.kind}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(line.text)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TranslationSettings(settings: Settings) {
+    Toggle("訳す先の言語で話された声は訳さない（読み上げもしない）", settings.skipOwnLanguage) { settings.skipOwnLanguage = it }
+    Choice(
+        "日本語の文体",
+        listOf("指定なし" to null, "常体（だ・である）" to PlamoPrompt.Form.PLAIN, "敬体（です・ます）" to PlamoPrompt.Form.POLITE),
+        settings.form,
+    ) { settings.form = it }
+    NumberField("前の訳をいくつ参考にするか", settings.historyTurns) { settings.historyTurns = it.coerceIn(0, 8) }
+    Choice(
+        "話し終わりとみなす無音（端末の翻訳）",
+        listOf(300, 400, 500, 700, 1000).map { ms -> "%.1f秒".format(ms / 1000f) + (if (ms == 500) "（標準）" else "") to ms },
+        settings.segmentSilenceMs,
+    ) { settings.segmentSilenceMs = it }
+    Text(
+        "短くすると早く訳し始めますが、文の途中の息つぎで切れやすくなります。次に翻訳を始めたときから効きます。",
+        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    TextArea("場面の説明（任意）", settings.context) { settings.context = it }
+    TextArea("用語集（1行に「原語 => 訳語」）", settings.glossary) { settings.glossary = it }
+}
+
+@Composable
+private fun VoiceSettings(settings: Settings) {
+    val context = LocalContext.current
+    val speaker = remember { Speaker(context) { Loudness.speechDb(settings) } }
+    DisposableEffect(Unit) { onDispose { speaker.release() } }
+    Text(
+        "翻訳中は、メガネのマイクで聞き、訳も通話の経路で読み上げます。メガネの通話経路を開けないときだけ、スマホのマイクと音楽の経路を使います。",
+        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Toggle("訳をメガネで読み上げる", settings.speakTranslation) { settings.speakTranslation = it }
+    Choice("読み上げる声", VoiceMode.entries.map { it.label to it }, settings.voiceMode) { settings.voiceMode = it }
+    // スライダーを離すと、その設定で試しに読み上げる
+    fun sample() {
+        val texts = mapOf(
+            "ja" to "これは読み上げの試しです。会議は来週の月曜日に変更されました。",
+            "en" to "This is a sample of the voice. The meeting has been moved to next Monday.",
+        )
+        val lang = if (settings.targetLang in texts) settings.targetLang else "en"
+        val gender = when (settings.voiceMode) {
+            VoiceMode.MALE -> VoiceGender.MALE
+            VoiceMode.ENGINE_DEFAULT -> null
+            else -> VoiceGender.FEMALE
+        }
+        speaker.speak(texts.getValue(lang), lang, flush = true, gender = gender, rate = settings.speechRate / 100f)
+    }
+    PercentSlider("訳を読み上げる速さ", settings.speechRate, Speaker.MIN_RATE..Speaker.MAX_RATE, "100% が端末の標準") {
+        settings.speechRate = it; sample()
+    }
+    PercentSlider(
+        "訳の声が溜まったときに追いつく最大の速さ",
+        settings.catchUpRate,
+        Settings.MIN_CATCH_UP_RATE..Settings.MAX_CATCH_UP_RATE,
+        "翻訳（オンラインでも端末でも）で訳の声が溜まったら、捨てずにこの速さへ一気に切り替え、追いついたら上の速さに戻す（声の高さは変えない。端末の読み上げでは文の区切りで切り替える）。上の速さ以下にすると速めない",
+    ) { settings.catchUpRate = it }
+    PercentSlider("読み上げの音量", settings.speechVolume, 0..Speaker.MAX_VOLUME, "100% で端末のメディア音量のまま") {
+        settings.speechVolume = it; sample()
+    }
+    Toggle("周りがうるさいときは読み上げを自動で大きくする", settings.autoVolume) { settings.autoVolume = it }
+    PercentSlider("自動で大きくする強さ", settings.autoVolumeStrength, 0..100, "100% でうるさい場所なら最大 +12dB") {
+        settings.autoVolumeStrength = it
+    }
+    val reading by Loudness.reading.collectAsState()
+    Text(
+        reading?.let { "いまの周りの音: %.0f dB（自動で +%.1f dB）".format(it.noiseDb, it.boostDb) }
+            ?: "周りの音は、翻訳中にマイクの音から測ります。手動の音量に上乗せし、全体は +12dB までです。",
+        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    TextButton(onClick = {
+        sample()
+        if (settings.voiceMode == VoiceMode.MATCH_SPEAKER) {
+            AppState.add("読み上げ", "話している人に合わせる設定では、声の特徴と高さから女性・男性の声を選びます（試しは女性の声）")
+        }
+    }) { Text("読み上げを試す") }
+}
+
+@Composable
+private fun AgentSettings(settings: Settings) {
+    Choice("エージェントに話すマイク", MicSource.entries.map { it.label to it }, settings.agentMic) { settings.agentMic = it }
+    Toggle("ロック画面のままでもメガネから呼べる", settings.showWhenLocked) { settings.showWhenLocked = it }
+    Toggle("スマホのマイクで聞くときもメガネの呼び出しに応える（次のダブルタップを5秒待たずに受け付ける）", settings.ackHeadsetWithPhoneMic) {
+        settings.ackHeadsetWithPhoneMic = it
+    }
+    Toggle("返事を読み上げる", settings.speakAgentReply) { settings.speakAgentReply = it }
+    Toggle("自動操作のあとホーム画面に戻す", settings.automationGoHome) { settings.automationGoHome = it }
+    NumberField("自動操作で返事を待つ秒数", settings.automationTimeoutSec) { settings.automationTimeoutSec = it.coerceAtLeast(10) }
+    Toggle("再生ボタンでエージェントを呼ぶ（音楽アプリより優先される）", settings.mediaButtonForAgent) {
+        settings.mediaButtonForAgent = it
+        CompanionService.running?.refreshMediaSession()
+    }
+}
+
+@Composable
+private fun RouteSettings(settings: Settings) {
+    Choice("呼びかけがないときの宛先", AgentTarget.entries.map { it.label to it }, settings.defaultTarget) {
+        settings.defaultTarget = it
+    }
+    for (t in AgentTarget.entries) {
+        TextArea("${t.label}の呼び名を足す（読点で区切る。この端末にだけ保存）", settings.extraNames(t)) { settings.setExtraNames(t, it) }
+    }
+    for (t in AgentTarget.entries) {
+        if (t == AgentTarget.MUSE) {
+            Text("Muse は Messenger で宛先を確認して送信してください。")
+            continue
+        }
+        Choice("${t.label}への届け方", AgentRoute.entries.map { it.label to it }, settings.route(t)) {
+            settings.setRoute(t, it)
+        }
+    }
+    TextArea("Termux の受け口スクリプト", settings.termuxScript) { settings.termuxScript = it }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+private fun androidx.compose.foundation.lazy.LazyListScope.modelItems(settings: Settings, context: Context) {
+    item {
+        val modelStatus by ModelJobs.status.collectAsState()
+        fun named(list: List<ModelSpec>) = list.map { "${it.label}${shortStatus(modelStatus[it.id])}" to it.id }
+        Choice("翻訳の書き起こし", named(ModelCatalog.ASR), settings.translateAsrModel) { settings.translateAsrModel = it }
+        Choice("エージェントの書き起こし", named(ModelCatalog.ASR), settings.agentAsrModel) { settings.agentAsrModel = it }
+        Choice("翻訳モデル", named(ModelCatalog.TRANSLATORS), settings.translatorModel) { settings.translatorModel = it }
+        Text(
+            "選んだモデルがまだ使えないときは、同じ種類で保存済みのものを使って翻訳を始めます。",
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    item {
+        val modelStatus by ModelJobs.status.collectAsState()
+        val downloading = ModelCatalog.ALL.filter { modelStatus[it.id] is ModelStatus.Downloading }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedButton(onClick = {
+                // 押した時点の選択を読む（画面を描いたときの選択ではなく）
+                val selected = listOfNotNull(
+                    ModelCatalog.VAD,
+                    ModelCatalog.byId(settings.translateAsrModel),
+                    ModelCatalog.byId(settings.translatorModel),
+                    ModelCatalog.byId(settings.agentAsrModel),
+                    // 読み上げの声を話している人に合わせるときは、声の男女を見分けるモデルも取る
+                    ModelCatalog.SPEAKER_VOICE.takeIf { settings.voiceMode == VoiceMode.MATCH_SPEAKER },
+                )
+                val n = ModelJobs.downloadAll(context, selected)
+                AppState.add("モデル", if (n == 0) "選んでいるモデルはどれも保存済みか取得中です" else "選んでいるモデル${n}件の取得を頼みました")
+            }) { Text("選んでいるモデルをまとめて取得") }
+            if (downloading.isNotEmpty()) {
+                var confirm by remember { mutableStateOf(false) }
+                TextButton(onClick = { confirm = true }) { Text("取得中をすべて取り消す") }
+                if (confirm) Confirm(
+                    "取得中の${downloading.size}件をすべて取り消しますか？",
+                    "終わったファイルは残り、途中のファイルは消えます。",
+                    "取り消す", { confirm = false },
+                ) { confirm = false; downloading.forEach { ModelJobs.cancel(context, it) } }
+            }
+        }
+        Text(
+            "取得は Wi-Fi のときだけ進みます。画面を閉じても続き、終わると通知に出ます。",
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    items(ModelCatalog.ALL, key = { it.id }) { spec ->
+        val modelStatus by ModelJobs.status.collectAsState()
+        val modelBusy by ModelJobs.busy.collectAsState()
+        ModelRow(spec, modelStatus[spec.id], modelBusy[spec.id])
+    }
+}
+
+@Composable
+private fun PerformanceSettings(settings: Settings) {
+    NumberField("書き起こしのスレッド数", settings.asrThreads) { settings.asrThreads = it.coerceIn(1, 8) }
+    NumberField("翻訳のスレッド数", settings.llmThreads) { settings.llmThreads = it.coerceIn(1, 8) }
+    Toggle("翻訳を止めたら翻訳のモデルをメモリから外す（次に始めるとき読み込みに数秒かかる）", settings.releaseTranslateModelsOnStop) {
+        settings.releaseTranslateModelsOnStop = it
+    }
+    NumberField("エージェント用モデルを外すまでの分（0で外さない）", settings.unloadAgentAsrAfterMin) {
+        settings.unloadAgentAsrAfterMin = it.coerceAtLeast(0)
+    }
+}
+
+@Composable
+private fun Setup(askPermissions: () -> Unit) {
+    val context = LocalContext.current
+    var tick by remember { mutableIntStateOf(0) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    // 画面が見えているあいだだけ、1秒ごとに権限を読み直す（裏に回ったら止める）
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
                 tick++
                 delay(1000)
             }
         }
     }
-    val speaker = remember { Speaker(context) { Loudness.speechDb(settings) } }
-    DisposableEffect(Unit) { onDispose { speaker.release() } }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        item {
-            Spacer(Modifier.height(12.dp))
-            Text("Eyewear Companion", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-            Text(
-                when (mode) {
-                    Mode.IDLE -> "待機中"
-                    Mode.TRANSLATING -> "翻訳中"
-                    Mode.AGENT_LISTENING -> "聞いています"
-                    Mode.AGENT_WAITING -> "返事を待っています"
-                } + if (status.isNotBlank() && mode != Mode.IDLE) "　$status" else "",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-
-        item {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Button(onClick = {
-                    CompanionService.send(
-                        context,
-                        if (mode == Mode.TRANSLATING) CompanionService.ACTION_TRANSLATE_STOP else CompanionService.ACTION_TRANSLATE_START,
-                    )
-                }) { Text(if (mode == Mode.TRANSLATING) "翻訳を止める" else "翻訳を始める") }
-                OutlinedButton(onClick = { CompanionService.send(context, CompanionService.ACTION_AGENT) }) {
-                    Text(if (mode == Mode.AGENT_LISTENING || mode == Mode.AGENT_WAITING) "依頼の処理を止める" else "エージェントに話す")
-                }
-            }
-        }
-
-        item { TypedCommand(context, mode) }
-        item(key = "eyewear") { GlassesPanel(settings) }
-
-        item { Section("翻訳") }
-        item {
-            OnlineTranslateSettings(settings)
-            LanguagePicker("相手の言葉", settings.sourceLang) { settings.sourceLang = it }
-            LanguagePicker("訳す先", settings.targetLang) { settings.targetLang = it }
-            Toggle("訳す先の言語で話された声は訳さない（読み上げもしない）", settings.skipOwnLanguage) { settings.skipOwnLanguage = it }
-            Choice(
-                "日本語の文体",
-                listOf("指定なし" to null, "常体（だ・である）" to PlamoPrompt.Form.PLAIN, "敬体（です・ます）" to PlamoPrompt.Form.POLITE),
-                settings.form,
-            ) { settings.form = it }
-            Text(
-                "翻訳中は、メガネのマイクで聞き、訳も通話の経路で読み上げます。メガネの通話経路を開けないときだけ、スマホのマイクと音楽の経路を使います。",
-                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Toggle("訳をメガネで読み上げる", settings.speakTranslation) { settings.speakTranslation = it }
-            Choice("読み上げる声", VoiceMode.entries.map { it.label to it }, settings.voiceMode) { settings.voiceMode = it }
-            // スライダーを離すと、その設定で試しに読み上げる
-            fun sample() {
-                val texts = mapOf(
-                    "ja" to "これは読み上げの試しです。会議は来週の月曜日に変更されました。",
-                    "en" to "This is a sample of the voice. The meeting has been moved to next Monday.",
-                )
-                val lang = if (settings.targetLang in texts) settings.targetLang else "en"
-                val gender = when (settings.voiceMode) {
-                    VoiceMode.MALE -> VoiceGender.MALE
-                    VoiceMode.ENGINE_DEFAULT -> null
-                    else -> VoiceGender.FEMALE
-                }
-                speaker.speak(texts.getValue(lang), lang, flush = true, gender = gender, rate = settings.speechRate / 100f)
-            }
-            PercentSlider("訳を読み上げる速さ", settings.speechRate, Speaker.MIN_RATE..Speaker.MAX_RATE, "100% が端末の標準") {
-                settings.speechRate = it; sample()
-            }
-            PercentSlider(
-                "訳の声が溜まったときに追いつく最大の速さ",
-                settings.catchUpRate,
-                Settings.MIN_CATCH_UP_RATE..Settings.MAX_CATCH_UP_RATE,
-                "翻訳（オンラインでも端末でも）で訳の声が溜まったら、捨てずにこの速さへ一気に切り替え、追いついたら上の速さに戻す（声の高さは変えない。端末の読み上げでは文の区切りで切り替える）。上の速さ以下にすると速めない",
-            ) { settings.catchUpRate = it }
-            PercentSlider("読み上げの音量", settings.speechVolume, 0..Speaker.MAX_VOLUME, "100% で端末のメディア音量のまま") {
-                settings.speechVolume = it; sample()
-            }
-            Toggle("周りがうるさいときは読み上げを自動で大きくする", settings.autoVolume) { settings.autoVolume = it }
-            PercentSlider("自動で大きくする強さ", settings.autoVolumeStrength, 0..100, "100% でうるさい場所なら最大 +12dB") {
-                settings.autoVolumeStrength = it
-            }
-            val reading by Loudness.reading.collectAsState()
-            Text(
-                reading?.let { "いまの周りの音: %.0f dB（自動で +%.1f dB）".format(it.noiseDb, it.boostDb) }
-                    ?: "周りの音は、翻訳中にマイクの音から測ります。手動の音量に上乗せし、全体は +12dB までです。",
-                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            TextButton(onClick = {
-                sample()
-                if (settings.voiceMode == VoiceMode.MATCH_SPEAKER) {
-                    AppState.add("読み上げ", "話している人に合わせる設定では、声の特徴と高さから女性・男性の声を選びます（試しは女性の声）")
-                }
-            }) { Text("読み上げを試す") }
-            NumberField("前の訳をいくつ参考にするか", settings.historyTurns) { settings.historyTurns = it.coerceIn(0, 8) }
-            Choice(
-                "話し終わりとみなす無音（端末の翻訳）",
-                listOf(300, 400, 500, 700, 1000).map { ms -> "%.1f秒".format(ms / 1000f) + (if (ms == 500) "（標準）" else "") to ms },
-                settings.segmentSilenceMs,
-            ) { settings.segmentSilenceMs = it }
-            Text(
-                "短くすると早く訳し始めますが、文の途中の息つぎで切れやすくなります。次に翻訳を始めたときから効きます。",
-                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            TextArea("場面の説明（任意）", settings.context) { settings.context = it }
-            TextArea("用語集（1行に「原語 => 訳語」）", settings.glossary) { settings.glossary = it }
-        }
-
-        item { Section("エージェント") }
-        item {
-            Choice("呼びかけがないときの宛先", AgentTarget.entries.map { it.label to it }, settings.defaultTarget) {
-                settings.defaultTarget = it
-            }
-            for (t in AgentTarget.entries) {
-                TextArea("${t.label}の呼び名を足す（読点で区切る。この端末にだけ保存）", settings.extraNames(t)) { settings.setExtraNames(t, it) }
-            }
-            for (t in AgentTarget.entries) {
-                if (t == AgentTarget.MUSE) {
-                    Text("Muse は Messenger で宛先を確認して送信してください。")
-                    continue
-                }
-                Choice("${t.label}への届け方", AgentRoute.entries.map { it.label to it }, settings.route(t)) {
-                    settings.setRoute(t, it)
-                }
-            }
-            Choice("エージェントに話すマイク", MicSource.entries.map { it.label to it }, settings.agentMic) { settings.agentMic = it }
-            Toggle("ロック画面のままでもメガネから呼べる", settings.showWhenLocked) { settings.showWhenLocked = it }
-            Toggle("スマホのマイクで聞くときもメガネの呼び出しに応える（次のダブルタップを5秒待たずに受け付ける）", settings.ackHeadsetWithPhoneMic) {
-                settings.ackHeadsetWithPhoneMic = it
-            }
-            Toggle("返事を読み上げる", settings.speakAgentReply) { settings.speakAgentReply = it }
-            Toggle("自動操作のあとホーム画面に戻す", settings.automationGoHome) { settings.automationGoHome = it }
-            NumberField("自動操作で返事を待つ秒数", settings.automationTimeoutSec) { settings.automationTimeoutSec = it.coerceAtLeast(10) }
-            Toggle("再生ボタンでエージェントを呼ぶ（音楽アプリより優先される）", settings.mediaButtonForAgent) {
-                settings.mediaButtonForAgent = it
-                CompanionService.running?.refreshMediaSession()
-            }
-            TextArea("Termux の受け口スクリプト", settings.termuxScript) { settings.termuxScript = it }
-        }
-
-
-        item { Section("モデル（端末に保存）") }
-        item {
-            val downloading = ModelCatalog.ALL.filter { modelStatus[it.id] is ModelStatus.Downloading }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedButton(onClick = {
-                    // 押した時点の選択を読む（画面を描いたときの選択ではなく）
-                    val selected = listOfNotNull(
-                        ModelCatalog.VAD,
-                        ModelCatalog.byId(settings.translateAsrModel),
-                        ModelCatalog.byId(settings.translatorModel),
-                        ModelCatalog.byId(settings.agentAsrModel),
-                        // 読み上げの声を話している人に合わせるときは、声の男女を見分けるモデルも取る
-                        ModelCatalog.SPEAKER_VOICE.takeIf { settings.voiceMode == VoiceMode.MATCH_SPEAKER },
-                    )
-                    val n = ModelJobs.downloadAll(context, selected)
-                    AppState.add("モデル", if (n == 0) "選んでいるモデルはどれも保存済みか取得中です" else "選んでいるモデル${n}件の取得を頼みました")
-                }) { Text("選んでいるモデルをまとめて取得") }
-                if (downloading.isNotEmpty()) {
-                    var confirm by remember { mutableStateOf(false) }
-                    TextButton(onClick = { confirm = true }) { Text("取得中をすべて取り消す") }
-                    if (confirm) Confirm(
-                        "取得中の${downloading.size}件をすべて取り消しますか？",
-                        "終わったファイルは残り、途中のファイルは消えます。",
-                        "取り消す", { confirm = false },
-                    ) { confirm = false; downloading.forEach { ModelJobs.cancel(context, it) } }
-                }
-            }
-            Text(
-                "取得は Wi-Fi のときだけ進みます。画面を閉じても続き、終わると通知に出ます。",
-                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        items(ModelCatalog.ALL, key = { it.id }) { spec ->
-            ModelRow(spec, modelStatus[spec.id], modelBusy[spec.id])
-        }
-        item {
-            fun named(list: List<ModelSpec>) = list.map { "${it.label}${shortStatus(modelStatus[it.id])}" to it.id }
-            Choice("翻訳の書き起こし", named(ModelCatalog.ASR), settings.translateAsrModel) { settings.translateAsrModel = it }
-            Choice("エージェントの書き起こし", named(ModelCatalog.ASR), settings.agentAsrModel) { settings.agentAsrModel = it }
-            Choice("翻訳モデル", named(ModelCatalog.TRANSLATORS), settings.translatorModel) { settings.translatorModel = it }
-            Text(
-                "選んだモデルがまだ使えないときは、同じ種類で保存済みのものを使って翻訳を始めます。",
-                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            NumberField("書き起こしのスレッド数", settings.asrThreads) { settings.asrThreads = it.coerceIn(1, 8) }
-            NumberField("翻訳のスレッド数", settings.llmThreads) { settings.llmThreads = it.coerceIn(1, 8) }
-            Toggle("翻訳を止めたら翻訳のモデルをメモリから外す（次に始めるとき読み込みに数秒かかる）", settings.releaseTranslateModelsOnStop) {
-                settings.releaseTranslateModelsOnStop = it
-            }
-            NumberField("エージェント用モデルを外すまでの分（0で外さない）", settings.unloadAgentAsrAfterMin) {
-                settings.unloadAgentAsrAfterMin = it.coerceAtLeast(0)
-            }
-        }
-
-        item { Section("設定の書き出し・読み込み") }
-        item { BackupSettings(settings) }
-
-        item { Section("準備") }
-        item {
-            val auto = automationEnabled(context).also { tick }
-            val termux = TermuxBridge.installed(context)
-            val termuxOk = TermuxBridge.permitted(context).also { tick }
-            val micOk = granted(context, Manifest.permission.RECORD_AUDIO).also { tick }
-            val notifyOk = granted(context, Manifest.permission.POST_NOTIFICATIONS).also { tick }
-            val btOk = granted(context, Manifest.permission.BLUETOOTH_CONNECT).also { tick }
-            SetupRow(
-                if (micOk && notifyOk && btOk) "マイク・通知・Bluetooth: 許可済み"
-                else "マイク・通知・Bluetooth: " + listOfNotNull(
-                    "マイク".takeIf { !micOk }, "通知".takeIf { !notifyOk }, "Bluetooth".takeIf { !btOk },
-                ).joinToString("・") + "がまだ",
-                "許可する",
-            ) { askPermissions() }
-            SetupRow("許可を断ったあと、もう尋ねられないとき", "アプリの設定を開く") {
-                context.startActivity(
-                    Intent(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
-                )
-            }
-            SetupRow(if (auto) "自動操作: 有効" else "自動操作: 無効（ユーザー補助で有効に）", "設定を開く") {
-                context.startActivity(Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS))
-            }
-            SetupRow(
-                when { !termux -> "Termux: 未導入"; !termuxOk -> "Termux: 権限がまだ"; else -> "Termux: 使えます" },
-                "権限を許可",
-            ) { askPermissions() }
-            SetupRow("電池の最適化から外す（MagicOS で止められないように）", "設定を開く") {
-                context.startActivity(Intent(AndroidSettings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-            }
-            val overlay = AndroidSettings.canDrawOverlays(context).also { tick }
-            SetupRow(
-                "他のアプリの上に表示: ${if (overlay) "許可済み" else "まだ"}（渡すだけの経路で直接開くため）",
-                "設定を開く",
-            ) {
-                context.startActivity(
-                    Intent(AndroidSettings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
-                )
-            }
-            SetupRow("診断（実機で動きを確かめる）", "開く") {
-                context.startActivity(Intent(context, DiagnosticsActivity::class.java))
-            }
-            SetupRow("常駐を終える", "終了") { CompanionService.send(context, CompanionService.ACTION_QUIT) }
-        }
-
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Section("記録")
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick = { AppState.clear() }) { Text("消す") }
-            }
-        }
-        items(log.reversed()) { line ->
-            Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-                Text("${line.time}  ${line.kind}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(line.text)
-            }
-        }
-        item { Spacer(Modifier.height(40.dp)) }
+    val auto = automationEnabled(context).also { tick }
+    val termux = TermuxBridge.installed(context)
+    val termuxOk = TermuxBridge.permitted(context).also { tick }
+    val micOk = granted(context, Manifest.permission.RECORD_AUDIO).also { tick }
+    val notifyOk = android.os.Build.VERSION.SDK_INT < 33 || granted(context, Manifest.permission.POST_NOTIFICATIONS).also { tick }
+    val btOk = granted(context, Manifest.permission.BLUETOOTH_CONNECT).also { tick }
+    SetupRow(
+        if (micOk && notifyOk && btOk) "マイク・通知・Bluetooth: 許可済み"
+        else "マイク・通知・Bluetooth: " + listOfNotNull(
+            "マイク".takeIf { !micOk }, "通知".takeIf { !notifyOk }, "Bluetooth".takeIf { !btOk },
+        ).joinToString("・") + "がまだ",
+        "許可する",
+    ) { askPermissions() }
+    SetupRow("許可を断ったあと、もう尋ねられないとき", "アプリの設定を開く") {
+        context.startActivity(
+            Intent(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+        )
     }
+    SetupRow(if (auto) "自動操作: 有効" else "自動操作: 無効（ユーザー補助で有効に）", "設定を開く") {
+        context.startActivity(Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS))
+    }
+    SetupRow(
+        when { !termux -> "Termux: 未導入"; !termuxOk -> "Termux: 権限がまだ"; else -> "Termux: 使えます" },
+        "権限を許可",
+    ) { askPermissions() }
+    SetupRow("電池の最適化から外す（MagicOS で止められないように）", "設定を開く") {
+        context.startActivity(Intent(AndroidSettings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+    }
+    val overlay = AndroidSettings.canDrawOverlays(context).also { tick }
+    SetupRow(
+        "他のアプリの上に表示: ${if (overlay) "許可済み" else "まだ"}（渡すだけの経路で直接開くため）",
+        "設定を開く",
+    ) {
+        context.startActivity(
+            Intent(AndroidSettings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
+        )
+    }
+    SetupRow("常駐を終える", "終了") { CompanionService.send(context, CompanionService.ACTION_QUIT) }
 }
 
 @Composable
@@ -424,10 +497,10 @@ private fun TypedCommand(context: Context, mode: Mode) {
         OutlinedTextField(
             value = text, onValueChange = { text = it },
             modifier = Modifier.weight(1f),
-            placeholder = { Text("文字で頼む（例: クロード、明日の予定を整理して）") },
+            placeholder = { Text("文字で依頼する") },
         )
         Spacer(Modifier.width(8.dp))
-        TextButton(enabled = mode == Mode.IDLE || mode == Mode.TRANSLATING, onClick = {
+        TextButton(enabled = text.isNotBlank() && (mode == Mode.IDLE || mode == Mode.TRANSLATING), onClick = {
             if (text.isNotBlank()) {
                 CompanionService.send(context, CompanionService.ACTION_SEND_TEXT, text); text = ""
             }
@@ -437,11 +510,9 @@ private fun TypedCommand(context: Context, mode: Mode) {
 
 @Composable
 internal fun Section(title: String) {
-    Column {
-        Spacer(Modifier.height(8.dp))
-        Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 4.dp))
-    }
+    Text(title, Modifier.padding(top = 14.dp, bottom = 6.dp).semantics { heading() },
+        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.primary)
 }
 
 private fun shortStatus(st: ModelStatus?): String = when (st) {
@@ -519,7 +590,7 @@ internal fun PercentSlider(label: String, initial: Int, range: IntRange, hint: S
     var v by remember { mutableIntStateOf(initial.coerceIn(range)) }
     Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
         Text("$label: $v%")
-        Text(hint, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(hint, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Slider(
             value = v.toFloat(),
             onValueChange = { v = ((it / 10).roundToInt() * 10).coerceIn(range) },
@@ -542,9 +613,10 @@ internal fun SetupRow(label: String, action: String, onClick: () -> Unit) {
 @Composable
 internal fun Toggle(label: String, initial: Boolean, onChange: (Boolean) -> Unit) {
     var v by remember { mutableStateOf(initial) }
-    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f).padding(end = 8.dp))
-        Switch(checked = v, onCheckedChange = { v = it; onChange(it) })
+    Row(Modifier.fillMaxWidth().toggleable(v, role = Role.Switch, onValueChange = { v = it; onChange(it) })
+        .heightIn(min = 52.dp).padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f).padding(end = 12.dp))
+        Switch(checked = v, onCheckedChange = null)
     }
 }
 
@@ -581,15 +653,16 @@ private fun FieldLabel(label: String) {
 
 @Composable
 internal fun <T> Choice(label: String, options: List<Pair<String, T>>, initial: T, onChange: (T) -> Unit) {
-    var current by remember { mutableStateOf(initial) }
+    var current by remember(initial) { mutableStateOf(initial) }
     var open by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f))
         // 選んだ値は幅の半分までにして折り返す（長い値で項目名が1文字幅に潰れないように）
         Column(Modifier.weight(1f, fill = false), horizontalAlignment = Alignment.End) {
             TextButton(onClick = { open = true }) {
-                // 押すと選べることが分かるよう、下向きの印をつける
-                Text((options.firstOrNull { it.second == current }?.first ?: "—") + " ▾", textAlign = TextAlign.End)
+                Text(options.firstOrNull { it.second == current }?.first ?: "—",
+                    Modifier.weight(1f, fill = false), textAlign = TextAlign.End)
+                Symbol("M7 10 L12 15 L17 10")
             }
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 for ((name, value) in options) {
@@ -603,6 +676,58 @@ internal fun <T> Choice(label: String, options: List<Pair<String, T>>, initial: 
 }
 
 @Composable
-internal fun LanguagePicker(label: String, initial: String, onChange: (String) -> Unit) {
-    Choice(label, Languages.ALL.map { it.label to it.plamo }, initial, onChange)
+private fun LanguagePair(settings: Settings) {
+    var source by remember { mutableStateOf(settings.sourceLang) }
+    var target by remember { mutableStateOf(settings.targetLang) }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val stacked = maxWidth < 300.dp || LocalDensity.current.fontScale > 1.35f
+        val swap: @Composable () -> Unit = {
+            IconButton(
+                modifier = Modifier.semantics { contentDescription = "言語を入れ替える" },
+                onClick = {
+                    val oldSource = source
+                    source = target
+                    target = oldSource
+                    settings.sourceLang = source
+                    settings.targetLang = target
+                },
+            ) {
+                Symbol(if (stacked) "M8 20 V4 L4 8 M16 4 V20 L20 16" else "M3 8 H21 L17 4 M21 16 H3 L7 20")
+            }
+        }
+        if (stacked) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                LanguageMenu("相手の言葉", source, Modifier.fillMaxWidth()) { source = it; settings.sourceLang = it }
+                swap()
+                LanguageMenu("訳す先", target, Modifier.fillMaxWidth()) { target = it; settings.targetLang = it }
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                LanguageMenu("相手の言葉", source, Modifier.weight(1f)) { source = it; settings.sourceLang = it }
+                swap()
+                LanguageMenu("訳す先", target, Modifier.weight(1f)) { target = it; settings.targetLang = it }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LanguageMenu(label: String, code: String, modifier: Modifier, select: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Column(modifier.clickable(role = Role.Button) { open = true }.padding(vertical = 6.dp)) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(Languages.byPlamo(code).label, Modifier.weight(1f, fill = false),
+                style = MaterialTheme.typography.titleLarge)
+            Symbol("M7 10 L12 15 L17 10")
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            Languages.ALL.forEach { language ->
+                DropdownMenuItem(text = { Text(language.label) }, onClick = {
+                    select(language.plamo)
+                    open = false
+                })
+            }
+        }
+    }
 }

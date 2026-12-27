@@ -5,6 +5,11 @@ import android.content.Intent
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
@@ -53,7 +58,8 @@ class SmokeTest {
     @Test fun mainScreenShowsAndTheAgentButtonReportsMissingModels() {
         compose.onNodeWithText("Eyewear Companion").assertExists()
         AppState.clear()
-        compose.onNodeWithText("エージェントに話す").performClick()
+        compose.onNode(hasTestTag("page-HOME")).performScrollToNode(hasText("エージェントに話す"))
+        compose.onNodeWithText("エージェントに話す").performScrollTo().assertIsDisplayed().performClick()
         val line = waitForLog(15_000) { it.kind == "失敗" || it.kind == "起動失敗" || it.kind == "切替" }
         assertNotNull("知らせが出ません:\n${dumpLog()}", line)
         assertFalse(dumpLog(), AppState.log.value.any { it.kind == "起動失敗" })
@@ -75,7 +81,7 @@ class SmokeTest {
 
     @Test fun translationButtonReportsMissingModels() {
         AppState.clear()
-        compose.onNodeWithText("翻訳を始める").performClick()
+        compose.onNodeWithText("翻訳を始める").performScrollTo().assertIsDisplayed().performClick()
         val line = waitForLog(15_000) { it.text.contains("まだ端末にありません") }
         assertNotNull("知らせが出ません:\n${dumpLog()}", line)
     }
