@@ -29,6 +29,7 @@ class AgentDispatcher(private val context: Context, private val settings: Settin
     }
 
     suspend fun send(cmd: RoutedCommand, newConversation: Boolean = false): AgentOutcome {
+        if (!settings.agentEnabled) return AgentOutcome(null, AgentRoute.AUTO)
         val target = cmd.target
         val text = cmd.body
         if (text.isBlank()) return AgentOutcome("${target.label}への内容が聞き取れませんでした", AgentRoute.AUTO)

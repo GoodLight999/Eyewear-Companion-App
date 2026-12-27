@@ -28,6 +28,13 @@ object AppHandoff {
         }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 
+    private const val NOTIFICATION_BASE = 2000
+
+    fun clearNotifications(context: Context) {
+        val nm = context.getSystemService(NotificationManager::class.java)
+        AgentTarget.entries.forEach { nm.cancel(NOTIFICATION_BASE + it.ordinal) }
+    }
+
     enum class Result { OPENED, NOTIFIED, MISSING, BLOCKED }
     fun handoff(context: Context, target: AgentTarget, text: String): Result {
         // 念のためクリップボードにも置く（貼り付けで使える）
@@ -62,7 +69,7 @@ object AppHandoff {
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .build()
-        nm.notify(2000 + target.ordinal, n)
+        nm.notify(NOTIFICATION_BASE + target.ordinal, n)
         return Result.NOTIFIED
     }
 }

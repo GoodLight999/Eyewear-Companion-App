@@ -22,7 +22,7 @@ import kotlinx.coroutines.launch
 class AssistActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         val settings = Settings(this)
-        if (settings.showWhenLocked) setShowWhenLocked(true)
+        if (settings.agentEnabled && settings.showWhenLocked) setShowWhenLocked(true)
         super.onCreate(savedInstanceState)
         val action = intent?.action
         val fromHeadset = action == Intent.ACTION_VOICE_COMMAND
@@ -37,7 +37,7 @@ class AssistActivity : Activity() {
                     link.release()
                 }
             }
-        } else {
+        } else if (settings.agentEnabled) {
             CompanionService.send(this, CompanionService.ACTION_AGENT, fromHeadset = fromHeadset)
         }
         finish()

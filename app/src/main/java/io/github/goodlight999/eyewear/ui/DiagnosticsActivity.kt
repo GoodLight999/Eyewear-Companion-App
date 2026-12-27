@@ -171,38 +171,40 @@ private fun DiagnosticsScreen(settings: Settings) {
             for (l in glasses.raw.takeLast(40)) Text(l, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
         }
 
-        item { Section("4. 公式アプリの画面（自動操作用）") }
-        item {
-            Text("押してから5秒以内に ChatGPT・Claude・Gemini・Meta AI のどれかを開いてください。その画面の部品の並びを端末に保存します。",
-                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            OutlinedButton(enabled = !busy, onClick = {
-                job("画面の記録") {
-                    val svc = AppAutomationService.instance ?: run { say("自動操作が無効です（ユーザー補助で有効にしてください）"); return@job }
-                    for (i in 5 downTo 1) { say("あと $i 秒"); delay(1000) }
-                    val dump = svc.dumpActiveWindow()
-                    val f = saveText(context, "screen", dump)
-                    say("保存しました: ${f.name}（${dump.lines().size}行）")
-                    dump.lines().take(30).forEach(::say)
-                }
-            }) { Text("5秒後に記録") }
-        }
+        if (settings.agentEnabled) {
+            item { Section("4. 公式アプリの画面（自動操作用）") }
+            item {
+                Text("押してから5秒以内に ChatGPT・Claude・Gemini・Meta AI のどれかを開いてください。その画面の部品の並びを端末に保存します。",
+                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedButton(enabled = !busy, onClick = {
+                    job("画面の記録") {
+                        val svc = AppAutomationService.instance ?: run { say("自動操作が無効です（ユーザー補助で有効にしてください）"); return@job }
+                        for (i in 5 downTo 1) { say("あと $i 秒"); delay(1000) }
+                        val dump = svc.dumpActiveWindow()
+                        val f = saveText(context, "screen", dump)
+                        say("保存しました: ${f.name}（${dump.lines().size}行）")
+                        dump.lines().take(30).forEach(::say)
+                    }
+                }) { Text("5秒後に記録") }
+            }
 
-        item { Section("5. Termux") }
-        item {
-            OutlinedButton(enabled = !busy, onClick = {
-                job("Termux") {
-                    if (!TermuxBridge.installed(context)) { say("Termux が入っていません"); return@job }
-                    if (!TermuxBridge.permitted(context)) { say("Termux を動かす権限がまだです"); return@job }
-                    val r = TermuxBridge.runCommand(
-                        context, TermuxBridge.BASH,
-                        arrayOf("-lc", "for c in claude codex gemini proot-distro; do printf '%s: ' \"\$c\"; command -v \"\$c\" || echo なし; done; ls -l ~/bin/eyewear-ask 2>&1; echo ok"),
-                        20_000,
-                    )
-                    r.error?.let { say("エラー: $it") }
-                    (r.stdout + r.stderr).lines().filter { it.isNotBlank() }.forEach(::say)
-                    say("終了コード: ${r.exitCode}")
-                }
-            }) { Text("CLI があるか調べる") }
+            item { Section("5. Termux") }
+            item {
+                OutlinedButton(enabled = !busy, onClick = {
+                    job("Termux") {
+                        if (!TermuxBridge.installed(context)) { say("Termux が入っていません"); return@job }
+                        if (!TermuxBridge.permitted(context)) { say("Termux を動かす権限がまだです"); return@job }
+                        val r = TermuxBridge.runCommand(
+                            context, TermuxBridge.BASH,
+                            arrayOf("-lc", "for c in claude codex gemini proot-distro; do printf '%s: ' \"\$c\"; command -v \"\$c\" || echo なし; done; ls -l ~/bin/eyewear-ask 2>&1; echo ok"),
+                            20_000,
+                        )
+                        r.error?.let { say("エラー: $it") }
+                        (r.stdout + r.stderr).lines().filter { it.isNotBlank() }.forEach(::say)
+                        say("終了コード: ${r.exitCode}")
+                    }
+                }) { Text("CLI があるか調べる") }
+            }
         }
 
         item {

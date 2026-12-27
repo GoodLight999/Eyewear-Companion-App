@@ -64,4 +64,22 @@ class NavigationTest {
         compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
         compose.onNodeWithText("Eyewear Companion").assertExists()
     }
+
+    @Test fun agentSwitchPersistsAndLeavesTranslationOnHome() {
+        fun toggle() {
+            compose.onNodeWithText("設定").performClick()
+            val label = "AIエージェントを使う"
+            compose.onNodeWithTag("page-SETTINGS").performScrollToNode(hasText(label))
+            compose.onNodeWithText(label).performScrollTo().performClick()
+            compose.onNodeWithText("ホーム").performClick()
+        }
+        toggle()
+        compose.runOnIdle { assertEquals(false, Settings(compose.activity).agentEnabled) }
+        compose.onNodeWithText("翻訳を始める").assertExists()
+        compose.onNodeWithText("AI に依頼").assertDoesNotExist()
+        compose.onNodeWithText("エージェントに話す").assertDoesNotExist()
+        toggle()
+        compose.onNodeWithTag("page-HOME").performScrollToNode(hasText("エージェントに話す"))
+        compose.onNodeWithText("エージェントに話す").assertExists()
+    }
 }
