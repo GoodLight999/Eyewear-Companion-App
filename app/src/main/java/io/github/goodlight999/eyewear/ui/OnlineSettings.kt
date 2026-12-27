@@ -40,22 +40,10 @@ private fun Note(text: String) {
     Text(text, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 2.dp))
 }
 
-/**
- * 翻訳をどこでするか（端末・オンラインの無料枠・有料枠）と、オンラインの設定。
- * API キーは画面に出さず、保存済みかどうかだけを見せる。
- */
+/** オンライン翻訳の設定。保存済みのキーの値は表示しない。 */
 @Composable
-internal fun OnlineTranslateSettings(settings: Settings) {
-    var engine by remember { mutableStateOf(settings.translateEngine) }
-    Choice("翻訳のしかた", TranslateEngine.entries.map { it.label to it }, engine) {
-        engine = it; settings.translateEngine = it
-    }
-    if (engine == TranslateEngine.DEVICE) {
-        Note("端末に保存したモデルだけで訳します。電波がなくても使え、音は端末の外に出ません。")
-        Note("オンラインで訳すときは、上の「翻訳のしかた」を押して選びます。キーは先に入れておけます。")
-        ApiKeyFields(settings)
-        return
-    }
+internal fun OnlineTranslateSettings(settings: Settings, engine: TranslateEngine) {
+    if (engine == TranslateEngine.DEVICE) return
     var provider by remember { mutableStateOf(settings.paidProvider) }
     if (engine == TranslateEngine.ONLINE_FREE) {
         Note(
@@ -97,7 +85,7 @@ internal fun OnlineTranslateSettings(settings: Settings) {
     )
 }
 
-/** API キーの欄（どの翻訳のしかたを選んでいても出す。オンラインに切り替える前に入れておけるように）。 */
+/** オンライン翻訳用のキーをまとめて管理する。 */
 @Composable
 private fun ApiKeyFields(settings: Settings) {
     Text(

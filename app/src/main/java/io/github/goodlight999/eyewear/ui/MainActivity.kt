@@ -74,6 +74,7 @@ import io.github.goodlight999.eyewear.AppState
 import io.github.goodlight999.eyewear.MicSource
 import io.github.goodlight999.eyewear.Mode
 import io.github.goodlight999.eyewear.Settings
+import io.github.goodlight999.eyewear.TranslateEngine
 import io.github.goodlight999.eyewear.agent.AppAutomationService
 import io.github.goodlight999.eyewear.agent.TermuxBridge
 import io.github.goodlight999.eyewear.core.AgentTarget
@@ -146,6 +147,7 @@ private fun granted(context: Context, permission: String) =
 @Composable
 private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
     val context = LocalContext.current
+    var engine by remember(settings) { mutableStateOf(settings.translateEngine) }
     val mode by AppState.mode.collectAsState()
     val status by AppState.status.collectAsState()
     val log by AppState.log.collectAsState()
@@ -177,7 +179,7 @@ private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
                 item {
                     Section("リアルタイム翻訳")
                     TextButton(onClick = { go(Page.ENGINE) }) {
-                        Text(settings.translateEngine.label)
+                        Text(engine.label)
                         Symbol("M10 7 L15 12 L10 17")
                     }
                     LanguagePair(settings)
@@ -215,7 +217,7 @@ private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
             Page.DEVICE -> item { GlassesPanel(settings) }
             Page.SETTINGS -> {
                 item { Section("音声と翻訳") }
-                item { Destination(Page.ENGINE, settings.translateEngine.label, go) }
+                item { Destination(Page.ENGINE, engine.label, go) }
                 item { Destination(Page.TRANSLATION, "文体・発話の区切り・用語集", go) }
                 item { Destination(Page.VOICE, "${settings.voiceMode.label}　${settings.speechRate}%", go) }
                 item { Section("AI に依頼") }
@@ -231,7 +233,23 @@ private fun MainScreen(settings: Settings, askPermissions: () -> Unit) {
                     context.startActivity(Intent(context, DiagnosticsActivity::class.java))
                 } }
             }
-            Page.ENGINE -> item { OnlineTranslateSettings(settings) }
+            Page.ENGINE -> {
+                item {
+                    Choice("翻訳のしかた", TranslateEngine.entries.map { it.label to it }, engine) {
+                        settings.translateEngine = it
+                        engine = it
+                    }
+                }
+                if (engine == TranslateEngine.DEVICE) {
+                    item {
+                        Text("音声は端末内で処理します。初回は Wi-Fi でモデルをダウンロードしてください。",
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    modelItems(settings, context, translationOnly = true)
+                } else {
+                    item { OnlineTranslateSettings(settings, engine) }
+                }
+            }
             Page.TRANSLATION -> item { TranslationSettings(settings) }
             Page.VOICE -> item { VoiceSettings(settings) }
             Page.AGENT -> item { AgentSettings(settings) }
@@ -373,12 +391,18 @@ private fun RouteSettings(settings: Settings) {
 }
 
 @OptIn(ExperimentalLayoutApi::class)
-private fun androidx.compose.foundation.lazy.LazyListScope.modelItems(settings: Settings, context: Context) {
+private fun androidx.compose.foundation.lazy.LazyListScope.modelItems(
+    settings: Settings,
+    context: Context,
+    translationOnly: Boolean = false,
+) {
     item {
         val modelStatus by ModelJobs.status.collectAsState()
         fun named(list: List<ModelSpec>) = list.map { "${it.label}${shortStatus(modelStatus[it.id])}" to it.id }
         Choice("翻訳の書き起こし", named(ModelCatalog.ASR), settings.translateAsrModel) { settings.translateAsrModel = it }
-        Choice("エージェントの書き起こし", named(ModelCatalog.ASR), settings.agentAsrModel) { settings.agentAsrModel = it }
+        if (!translationOnly) {
+            Choice("エージェントの書き起こし", named(ModelCatalog.ASR), settings.agentAsrModel) { settings.agentAsrModel = it }
+        }
         Choice("翻訳モデル", named(ModelCatalog.TRANSLATORS), settings.translatorModel) { settings.translatorModel = it }
         Text(
             "選んだモデルがまだ使えないときは、同じ種類で保存済みのものを使って翻訳を始めます。",
@@ -395,13 +419,13 @@ private fun androidx.compose.foundation.lazy.LazyListScope.modelItems(settings: 
                     ModelCatalog.VAD,
                     ModelCatalog.byId(settings.translateAsrModel),
                     ModelCatalog.byId(settings.translatorModel),
-                    ModelCatalog.byId(settings.agentAsrModel),
+                    if (translationOnly) null else ModelCatalog.byId(settings.agentAsrModel),
                     // 読み上げの声を話している人に合わせるときは、声の男女を見分けるモデルも取る
                     ModelCatalog.SPEAKER_VOICE.takeIf { settings.voiceMode == VoiceMode.MATCH_SPEAKER },
                 )
                 val n = ModelJobs.downloadAll(context, selected)
                 AppState.add("モデル", if (n == 0) "選んでいるモデルはどれも保存済みか取得中です" else "選んでいるモデル${n}件の取得を頼みました")
-            }) { Text("選んでいるモデルをまとめて取得") }
+            }) { Text(if (translationOnly) "翻訳に必要なモデルをダウンロード" else "選んでいるモデルをまとめて取得") }
             if (downloading.isNotEmpty()) {
                 var confirm by remember { mutableStateOf(false) }
                 TextButton(onClick = { confirm = true }) { Text("取得中をすべて取り消す") }

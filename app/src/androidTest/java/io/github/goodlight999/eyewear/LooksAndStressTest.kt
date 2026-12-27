@@ -97,7 +97,7 @@ class LooksAndStressTest {
                 compose.waitForIdle()
                 shoot("$tag-$tab")
             }
-            for (label in listOf("翻訳方式とAPIキー", "翻訳の設定", "読み上げ", "エージェント",
+            for (label in listOf("翻訳方式", "翻訳の設定", "読み上げ", "エージェント",
                 "呼び名と送信先", "端末のモデル", "処理とメモリ", "設定の移行", "権限と常駐")) {
                 scrollTo(label)
                 compose.onNodeWithText(label).performScrollTo().assertIsDisplayed().performClick()
