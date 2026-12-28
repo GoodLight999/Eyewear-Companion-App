@@ -159,6 +159,37 @@ class GlassesFlowTest {
         }
     }
 
+    @Test fun diagnosticsAlsoAsksTheUncheckedSettingsButOnlyReads() {
+        val fake = arm()
+        val st = readAll(detail = true)
+        val ops = fake.received.map { it.op }
+        for (op in listOf(Mbb.QUIET_VOLUME_READ, Mbb.RING_READ, Mbb.LANGUAGE_READ)) assertTrue(ops.toString(), op in ops)
+        assertTrue(fake.received.any { it.op == Mbb.HOLD_READ && it.tlvs.map { t -> t.tag } == listOf(1, 2, 3) })
+        // 鳴らす命令（2B 5D）や言語の書き込み（0C 01）は送らない
+        assertTrue(ops.none { it == 0x2B5D || it == 0x0C01 })
+        assertTrue(fake.received.all { Mbb.allowed(it) })
+        val log = st.raw.joinToString("\n")
+        assertTrue(log, log.contains("ja-JP".encodeToByteArray().toHex()))
+    }
+
+    @Test fun homeReadDoesNotSendTheDiagnosticQuestions() {
+        val fake = arm()
+        readAll(detail = false)
+        val ops = fake.received.map { it.op }
+        assertTrue(ops.toString(), ops.none { it == Mbb.QUIET_VOLUME_READ || it == Mbb.RING_READ || it == Mbb.LANGUAGE_READ })
+    }
+
+    @Test fun greetingIsReadAndCanBeTurnedOff() {
+        arm()
+        assertEquals(true, readAll().greeting)
+        val fake = arm()
+        GlassesController.setGreeting(app, false)
+        val st = waitIdle()
+        assertTrue(st.lastResult, st.lastResult.contains("反映されました"))
+        assertEquals(0, fake.values["greeting"])
+        assertEquals(false, st.greeting)
+    }
+
     @Test fun homeReadDoesNotLogReplyContents() {
         arm()
         val st = readAll(detail = false)

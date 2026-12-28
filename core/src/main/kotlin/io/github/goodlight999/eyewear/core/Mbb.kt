@@ -70,6 +70,12 @@ object Mbb {
     const val HOLD_READ = 0x2B17
     const val SWIPE_SET = 0x2B1E
     const val SWIPE_READ = 0x2B1F
+    /** 静かなときに通話音量を下げる（Eyewear II の記録。初代が答えるかは診断で確かめる） */
+    const val QUIET_VOLUME_READ = 0x2B23
+    /** 鳴らして探す、の状態（問い合わせは tag1 に左右 0 / 1、返事は tag2 に左右と状態） */
+    const val RING_READ = 0x2B5E
+    /** 挨拶の言語（サービス 0C）。問い合わせは tag1・2・3 */
+    const val LANGUAGE_READ = 0x0C02
     const val MULTIPOINT_READ = 0x2B2F
     const val MULTIPOINT_SET = 0x2B2E
     const val PEERS = 0x2B31
@@ -89,9 +95,10 @@ object Mbb {
             VERSION -> tags == listOf(7, 10)
             BATTERY -> tags == listOf(1, 2, 3) || tags == listOf(1)
             DOUBLE_TAP_READ -> tags in listOf(listOf(1, 2), listOf(3))
-            HOLD_READ -> tags == listOf(1, 2)
+            HOLD_READ -> tags in listOf(listOf(1, 2), listOf(1, 2, 3))
             SWIPE_READ -> tags == listOf(1, 2)
-            WEAR_READ, GREETING_READ, MULTIPOINT_READ, PEERS, NOISY_VOLUME_READ, PAIR_READ -> tags == listOf(1)
+            WEAR_READ, GREETING_READ, MULTIPOINT_READ, PEERS, NOISY_VOLUME_READ, PAIR_READ, QUIET_VOLUME_READ -> tags == listOf(1)
+            LANGUAGE_READ -> tags == listOf(1, 2, 3)
             else -> false
         }
         if (f != null && f.value.size == 6) return when (p.op) {
@@ -105,7 +112,8 @@ object Mbb {
                 (f.tag == 4 && value in listOf(0, 255))
             SWIPE_SET -> f.tag in 1..2 && SwipeAction.of(value) != null
             HOLD_SET -> f.tag == 4 && value in listOf(0, 255)
-            WEAR_SET, MULTIPOINT_SET, NOISY_VOLUME_SET -> f.tag == 1 && value in 0..1
+            WEAR_SET, MULTIPOINT_SET, NOISY_VOLUME_SET, GREETING_SET -> f.tag == 1 && value in 0..1
+            RING_READ -> f.tag == 1 && value in 0..1
             PAIR_NEW -> f.tag == 1 && value == 1
             else -> false
         }
@@ -272,7 +280,24 @@ object EyewearCommands {
     fun holdRead() = MbbPacket.read(Mbb.HOLD_READ, 1, 2)
     /** 長押しで着信を断る（tag4: 0 = 断る、FF = なし）。 */
     fun holdRejectWrite(on: Boolean) = MbbPacket.write(Mbb.HOLD_SET, 4 to if (on) 0 else 0xFF)
+    /** 装着したときの挨拶（tag1: 1 = オン、0 = オフ）。PairFree の記録では初代と Eyewear II で同じ形。 */
     fun greetingRead() = MbbPacket.read(Mbb.GREETING_READ, 1)
+    fun greetingWrite(on: Boolean) = MbbPacket.write(Mbb.GREETING_SET, 1 to if (on) 1 else 0)
+
+    /**
+     * 診断用。長押しの返事の形を確かめるため、問い合わせにタグ3も付けて丸ごと記録する（読むだけ）。
+     * PairFree の解析では、Eyewear II は 2B 17 にタグ1・2・3で問い合わせ、左のタグ1に 9 = 着信拒否、FF = なしで返す。
+     * 初代が同じ形で返すなら、holdRead のタグ4の読み方と holdRejectWrite の書き方を直す必要がある。
+     */
+    fun holdProbe() = MbbPacket.read(Mbb.HOLD_READ, 1, 2, 3)
+    /** 診断用（読むだけ）。静かなときに通話音量を下げる設定。 */
+    fun quietVolumeRead() = MbbPacket.read(Mbb.QUIET_VOLUME_READ, 1)
+    /** 診断用（読むだけ。鳴らさない）。side は 0 = 左、1 = 右。鳴らす・止めるは 2B 5D で、これは送らない。 */
+    fun ringRead(side: Int) = MbbPacket.write(Mbb.RING_READ, 1 to side)
+    /** 診断用（読むだけ）。挨拶の言語と、選べる言語の一覧。書き込み（0C 01）は返事の形を見てから足す。 */
+    fun languageRead() = MbbPacket.read(Mbb.LANGUAGE_READ, 1, 2, 3)
+    /** 診断画面の「読む」で、ふだんの読み取りのあとに送る問い合わせ（どれも読むだけ）。 */
+    fun diagnosticProbes() = listOf(holdProbe(), quietVolumeRead(), ringRead(0), ringRead(1), languageRead())
 
     /** 型番の文字列（01 07 の tag10）の末尾6文字。初代は 000139 のはず。 */
     fun modelId(p: MbbPacket): String? {
