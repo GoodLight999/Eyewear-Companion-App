@@ -145,6 +145,7 @@ class CompanionService : LifecycleService() {
         router.defaultTarget = settings.defaultTarget
         router.extraNames = settings.extraNamesMap()
         setupMediaSession()
+        getSharedPreferences(Settings.PREFS_NAME, MODE_PRIVATE).registerOnSharedPreferenceChangeListener(prefsListener)
         running = this
         // 通知の文言は、いまの状態（翻訳中・待機中など）にいつも合わせる。
         // 通知を出し直すのは起動の命令を受けたときだけだったので、翻訳を止めても「翻訳中」が残っていた
@@ -162,7 +163,15 @@ class CompanionService : LifecycleService() {
         // 更新前の通知や、オフにする直前にキューに入った命令も無視する。
         if (!settings.agentEnabled && (intent?.action == ACTION_AGENT || intent?.action == ACTION_SEND_TEXT ||
                 intent?.action == Intent.ACTION_MEDIA_BUTTON)) {
-            if (startId == 1) stopSelf(startId)
+            // 再生ボタンは startForegroundService で起こされるので、前面に出さないまま止めると Android がアプリを落とす。
+            // まだ前面に出ていなければ、マイクを使わない種類でいったん出してから止める
+            if (!foregroundStarted) {
+                runCatching {
+                    ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+                }
+                stopSelf(startId)
+            }
             return START_NOT_STICKY
         }
         try {
@@ -191,6 +200,8 @@ class CompanionService : LifecycleService() {
     override fun onDestroy() {
         // 終わり始めたら通知は出し直さない。サービスが止まったあとに出すと、消せない「翻訳中」だけが残る
         tearingDown = true
+        getSharedPreferences(Settings.PREFS_NAME, MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(prefsListener)
+        restartJob?.cancel()
         stopEverything()
         scope.cancel()
         // 状態の見張りは別のスレッドで動くので、出している途中の通知があれば、それが終わってから消す
@@ -579,6 +590,29 @@ class CompanionService : LifecycleService() {
         translator?.cancel()
     }
 
+    /**
+     * 翻訳の最中に、始めたときにしか読まない設定（言語・翻訳の方式・モデル）が変わったら、翻訳を始め直す。
+     * 書き起こしの言語やオンラインの接続は始めるときに決まるので、そのままだと訳す向きだけが変わって訳がおかしくなる。
+     * 入れ替えボタンは2つの設定を続けて書くので、少し待ってまとめて1回だけ始め直す。
+     */
+    private val prefsListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key in RESTART_KEYS) scheduleTranslationRestart()
+    }
+    private var restartJob: Job? = null
+
+    private fun scheduleTranslationRestart() {
+        if (tearingDown || !translationRequested) return
+        restartJob?.cancel()
+        restartJob = scope.launch(Dispatchers.Main.immediate) {
+            delay(400)
+            if (tearingDown || !translationRequested || agentJob != null || translateJob == null) return@launch
+            AppState.add("翻訳", "言語か翻訳の方式が変わったので、翻訳を始め直します")
+            pauseTranslation()
+            speaker.stop()
+            startTranslation()
+        }
+    }
+
     private fun stopTranslation() {
         translationRequested = false
         updateNotification()
@@ -911,10 +945,13 @@ class CompanionService : LifecycleService() {
         if (min <= 0 && settings.agentEnabled) return
         unloadJob = scope.launch {
             delay(min * 60_000L)
-            modelLock.withLock {
+            val had = modelLock.withLock {
+                val loaded = agentAsr != null
                 agentAsr?.release(); agentAsr = null; agentAsrId = null
+                loaded
             }
-            AppState.add("省電力", "エージェント用の書き起こしモデルを外しました")
+            // 読み込んでいなかったときは書かない（エージェントをオフにするたび、設定を読み込むたびに記録が増えないように）
+            if (had) AppState.add("省電力", "エージェント用の書き起こしモデルを外しました")
         }
     }
 
@@ -989,7 +1026,11 @@ class CompanionService : LifecycleService() {
             this, NOTIFICATION_ID, buildNotification(),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
         )
+        foregroundStarted = true
     }
+
+    /** マイクの種類で前面に出たか。エージェントがオフで届いた命令だけで起きたときは false のまま止める */
+    private var foregroundStarted = false
 
     /** 終了の途中か。立っている間は通知を出し直さない。 */
     @Volatile private var tearingDown = false
@@ -1045,6 +1086,9 @@ class CompanionService : LifecycleService() {
 
         @Volatile var running: CompanionService? = null
             private set
+
+        /** 翻訳を始めるときにだけ読む設定。翻訳中に変わったら始め直す */
+        private val RESTART_KEYS = setOf("sourceLang", "targetLang", "translateEngine", "translateAsrModel", "translatorModel")
 
         // 設定画面とバックアップ復元で共用。翻訳用の録音・モデルは止めない。
         fun applyAgentPreference(context: Context) {

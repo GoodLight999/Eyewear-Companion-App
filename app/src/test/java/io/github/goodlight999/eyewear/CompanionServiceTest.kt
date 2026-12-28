@@ -145,4 +145,16 @@ class CompanionServiceTest {
         CompanionService.applyAgentPreference(app)
         waitFor("通知の呼び出しが戻る") { "エージェント" in actions() }
     }
+
+    @Test fun mediaButtonWithAgentOffStillGoesForegroundBeforeStopping() {
+        // 再生ボタンは startForegroundService で届く。前面に出ずに止まると、実機ではアプリが落ちる
+        Settings(app).agentEnabled = false
+        val svc = start(Intent.ACTION_MEDIA_BUTTON)
+        idle()
+        val shadow = shadowOf(svc)
+        assertTrue("前面に出ていない", shadow.lastForegroundNotification != null)
+        assertTrue("止まっていない", shadow.isStoppedBySelf)
+        assertEquals(Mode.IDLE, AppState.mode.value)
+        Settings(app).agentEnabled = true
+    }
 }

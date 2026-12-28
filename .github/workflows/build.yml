@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       draft_tag:
-        description: "下書きの Releases に載せるときのタグ（例 v0.1.1）。空なら Actions の成果物に置く"
+        description: "下書きの Releases に載せるときのタグ（例 v0.1.3）。空なら Actions の成果物に置く"
         required: false
         default: ""
       app_tests:

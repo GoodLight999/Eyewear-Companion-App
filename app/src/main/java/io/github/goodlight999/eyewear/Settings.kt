@@ -64,7 +64,7 @@ enum class TranslateEngine(val label: String) {
 }
 
 class Settings(context: Context, private val secrets: KeyVault = SecretStore(context)) {
-    private val p: SharedPreferences = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    private val p: SharedPreferences = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     // 読み込んだファイルなどで型や名前が違う値が入っていても落ちないように、既定値に戻して読む
     private fun int(name: String, def: Int): Int = runCatching { p.getInt(name, def) }.getOrDefault(def)
@@ -414,6 +414,8 @@ class Settings(context: Context, private val secrets: KeyVault = SecretStore(con
         }
 
     companion object {
+        /** 設定を置く SharedPreferences の名前（翻訳中の設定の変わり目を見張るときにも使う） */
+        const val PREFS_NAME = "settings"
         /** 追いつく最大の速さの範囲（％）。日本語の聴取実験では3倍速が実用の限界とされる（NHK 技研）。 */
         const val MIN_CATCH_UP_RATE = 100
         const val MAX_CATCH_UP_RATE = 300
