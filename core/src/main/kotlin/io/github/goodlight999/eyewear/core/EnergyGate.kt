@@ -31,7 +31,8 @@ class EnergyGate(
         } else {
             // 静かなときだけ雑音レベルを更新（ゆっくり）
             noise = 0.95f * noise + 0.05f * r.coerceAtLeast(floorRms / 2)
-            hangSamples -= frame.size
+            // 無音が約37時間続いても、負数の桁あふれでゲートを開かない。
+            hangSamples = (hangSamples - frame.size).coerceAtLeast(0)
         }
         return loud || hangSamples > 0
     }
