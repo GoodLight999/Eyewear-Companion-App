@@ -346,7 +346,12 @@ class CompanionService : LifecycleService() {
     }
 
     /** 書き起こし終えた1件（翻訳の待ち行列に入る）。 */
-    private class Heard(val item: Segment, val text: String, val voice: Deferred<VoiceCue>?, val t0: Long, val t1: Long)
+    private class Heard(item: Segment, val text: String, val voice: Deferred<VoiceCue>?, val t0: Long, val t1: Long) {
+        // 翻訳待ちの間は計測に使う数値だけを残す。音声は声の推定が終われば解放できる。
+        val endedAt = item.endedAt
+        val silenceSec = item.silenceSec
+        val sampleCount = item.samples.size
+    }
 
     /** 読み上げの声を決めるもと。計算は翻訳と並べて動かし、決めるのは訳の順に行う（前の判断を引き継ぐため）。 */
     private class VoiceCue(val fixed: VoiceGender?, val match: Boolean, val prob: Float?, val hz: Float?)
@@ -415,12 +420,12 @@ class CompanionService : LifecycleService() {
         val t2 = android.os.SystemClock.elapsedRealtime()
         // 端末でどこに時間がかかっているかを見られるように、直近の1件の内訳を状態に出す。
         // 「話し終わりから」は、話し終わりの無音を待つ時間（設定の「話し終わりとみなす無音」）も含める
-        val fromEnd = (t2 - h.item.endedAt) / 1000f + h.item.silenceSec
-        val wait = (h.t0 - h.item.endedAt) + (t1b - h.t1)
+        val fromEnd = (t2 - h.endedAt) / 1000f + h.silenceSec
+        val wait = (h.t0 - h.endedAt) + (t1b - h.t1)
         AppState.setStatus(
             "$base（直近: 話し終わりから約${"%.1f".format(fromEnd)}秒。" +
                 "書き起こし${"%.1f".format((h.t1 - h.t0) / 1000f)}秒・翻訳${"%.1f".format((t2 - t1b) / 1000f)}秒・" +
-                "待ち${"%.1f".format(wait / 1000f)}秒、声${"%.1f".format(h.item.samples.size / 16000f)}秒分）",
+                "待ち${"%.1f".format(wait / 1000f)}秒、声${"%.1f".format(h.sampleCount / 16000f)}秒分）",
         )
         AppState.add("訳", out)
         if (settings.speakTranslation && AppState.mode.value == Mode.TRANSLATING) {
