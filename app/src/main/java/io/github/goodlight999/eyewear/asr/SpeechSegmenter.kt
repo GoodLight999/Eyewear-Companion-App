@@ -60,15 +60,18 @@ class SpeechSegmenter(
                 wasSpeech = vad.isSpeechDetected()
             }
             onset.holdWhileClosed(frame)
+            // 閉じた直後は flush の結果を回収する。閉じたままなら VAD に新しい入力はない。
+            if (!gateWasOpen) return emptyList()
         }
         gateWasOpen = open
+        if (vad.empty()) return emptyList()
         val out = mutableListOf<FloatArray>()
-        while (!vad.empty()) {
+        do {
             val seg = vad.front()
             // VAD は、話し途中で止めたあと静かな音から再開すると、長さ0の区間を出すことがある
             if (seg.samples.isNotEmpty()) out += onset.padFront(seg.start, seg.samples) else onset.dropOnset()
             vad.pop()
-        }
+        } while (!vad.empty())
         return out
     }
 
